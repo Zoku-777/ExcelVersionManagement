@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python tests (3.12)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run test suite
+        run: python -m pytest -q
+
+  container:
+    name: Container smoke test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --tag evm:ci .
+      - name: Start and check health
+        run: |
+          docker run -d --name evm-ci -p 127.0.0.1:18000:8000 \
+            -e EVM_SECRET_KEY="$(openssl rand -hex 32)" \
+            -e EVM_ADMIN_PASSWORD="$(openssl rand -hex 16)" \
+            evm:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/api/health; then
+              echo
+              echo "Container is healthy."
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs evm-ci
+          exit 1
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs evm-ci || true
+      - name: Remove container
+        if: always()
+        run: docker rm -f evm-ci || true

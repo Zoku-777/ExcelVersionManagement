@@ -1,0 +1,32 @@
+[project]
+dependencies = [
+  "fastapi==0.141.1",
+  "uvicorn[standard]==0.53.0",
+  "sqlalchemy==2.0.54",
+  "pydantic==2.13.5",
+  "python-multipart==0.0.32",
+  "openpyxl==3.1.5",
+  "pyjwt==2.14.0",
+]
+description = "Web application to manage Excel workbooks as versioned projects"
+name = "excelversionmanagement"
+readme = "README.md"
+requires-python = ">=3.12"
+version = "0.1.0"
+
+[dependency-groups]
+dev = [
+  "pytest==9.1.1",
+  "httpx==0.28.1",
+]
+
+[tool.pytest.ini_options]
+filterwarnings = ["ignore::DeprecationWarning"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

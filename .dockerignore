@@ -1,0 +1,42 @@
+# Keep the build context small and never bake secrets or local data into an image.
+.git
+.gitattributes
+.gitignore
+.python-version
+.venv
+venv
+.idea
+.vscode
+*.swp
+
+# Local configuration, secrets and runtime state
+.env
+.env.*
+backups
+data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Python caches and build output
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+build
+dist
+*.egg-info
+
+# Documentation, CI, tests and deployment helpers are not part of the runtime image.
+*.md
+.github
+deploy
+docs
+tests
+Dockerfile
+compose.yaml
+.dockerignore

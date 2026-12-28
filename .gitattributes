@@ -1,0 +1,17 @@
+# Normalize text files in the repository; shell scripts must keep LF even when
+# the repository is checked out on Windows.
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+
+*.xlsx binary
+*.xlsm binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary

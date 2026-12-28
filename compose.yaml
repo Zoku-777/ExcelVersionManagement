@@ -1,0 +1,53 @@
+# Docker Compose v2 deployment. Values in the local `.env` file are
+# interpolated here; `.env` is gitignored. Start from `.env.example`.
+services:
+  evm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://pypi.org/simple}"
+    image: "${EVM_IMAGE:-excel-version-management}:${EVM_VERSION:-latest}"
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    ports:
+      # Keep the default bound to loopback and publish it through Nginx/Caddy.
+      # Set EVM_BIND_ADDRESS=0.0.0.0 only when direct network exposure is intended.
+      - "${EVM_BIND_ADDRESS:-127.0.0.1}:${EVM_PUBLISH_PORT:-8000}:8000"
+    environment:
+      EVM_DATA_DIR: /data
+      EVM_SECRET_KEY: "${EVM_SECRET_KEY:?Set EVM_SECRET_KEY in .env (see .env.example)}"
+      EVM_ADMIN_USERNAME: "${EVM_ADMIN_USERNAME:-Admin}"
+      EVM_ADMIN_PASSWORD: "${EVM_ADMIN_PASSWORD:?Set EVM_ADMIN_PASSWORD in .env (see .env.example)}"
+      EVM_TOKEN_EXPIRE_MINUTES: "${EVM_TOKEN_EXPIRE_MINUTES:-720}"
+      EVM_MAX_UPLOAD_MB: "${EVM_MAX_UPLOAD_MB:-50}"
+      EVM_MAX_SHEET_ROWS: "${EVM_MAX_SHEET_ROWS:-200000}"
+      EVM_MAX_LOG_DETAILS: "${EVM_MAX_LOG_DETAILS:-200}"
+      EVM_DIFF_SMART_LIMIT: "${EVM_DIFF_SMART_LIMIT:-20000}"
+      EVM_LOG_LEVEL: "${EVM_LOG_LEVEL:-info}"
+    volumes:
+      # SQLite database plus all immutable .xlsx version snapshots.
+      - evm-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  # Keep the existing Compose project directory name and service name so that
+  # upgrades from the old docker-compose.yml keep using the same data volume.
+  evm-data:
