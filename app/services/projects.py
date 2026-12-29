@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from .. import config, models
@@ -214,6 +216,36 @@ class SaveResult:
     stats: dict[str, int] = field(default_factory=_blank_stats)
 
 
+def claim_sheet_revision(
+    db: Session, sheet: models.Sheet, base_revision: str | None
+) -> None:
+    """Atomically reserve *sheet* for saving when the client supplied a revision.
+
+    The conditional UPDATE acts as a compare-and-swap: only one concurrent
+    request can move the row away from the revision it read. Older API clients
+    that omit ``base_revision`` keep their previous behaviour.
+    """
+    if base_revision is None:
+        return
+    try:
+        expected = datetime.fromisoformat(base_revision)
+    except (TypeError, ValueError):
+        raise api_error(409, "sheet.edit_conflict") from None
+    if expected.tzinfo is not None:
+        expected = expected.astimezone(timezone.utc).replace(tzinfo=None)
+
+    now = models.utcnow()
+    claimed = db.execute(
+        update(models.Sheet)
+        .where(models.Sheet.id == sheet.id, models.Sheet.updated_at == expected)
+        .values(updated_at=now)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if claimed != 1:
+        raise api_error(409, "sheet.edit_conflict")
+    sheet.updated_at = now
+
+
 def save_sheet_rows(
     db: Session,
     project: models.Project,
@@ -235,6 +267,15 @@ def save_sheet_rows(
     stats, changes, truncated = diff_rows(
         old_rows, new_rows, sheet.name, opcodes=opcodes
     )
+    old_width = max((len(row) for row in old_rows), default=0)
+    new_width = max((len(row) for row in new_rows), default=0)
+    # Adding/removing only blank columns has no cell-value delta, but it is
+    # still a real sheet change that must be persisted and versioned.
+    if old_width != new_width and not any(stats.values()):
+        stats["columns_changed"] = 1
+        changes.append(
+            {"type": "columns_changed", "before": old_width, "after": new_width}
+        )
     if truncated:
         changes = changes + [{"type": "truncated"}]
     if not any(stats.values()):
@@ -268,12 +309,19 @@ def save_sheet_rows(
     return SaveResult(True, version, log, stats)
 
 
+@dataclass
+class SheetCreateResult:
+    sheet: models.Sheet
+    version: models.ProjectVersion
+    log: models.ChangeLog
+
+
 def add_sheet(
     db: Session,
     project: models.Project,
     user: models.User,
     name: str,
-) -> models.Sheet:
+) -> SheetCreateResult:
     name = (name or "").strip()[:128] or "Sheet"
     exists = (
         db.query(models.Sheet)
@@ -291,7 +339,31 @@ def add_sheet(
     db.add(sheet)
     db.flush()
     versioning.sync_counters(db, project)
-    return sheet
+
+    stats = _blank_stats()
+    stats["sheets_added"] = 1
+    version = versioning.record_version(
+        db,
+        project,
+        source="web",
+        action="sheet_created",
+        user=user,
+        note=f"Add sheet {name}",
+        change_count=1,
+    )
+    log = versioning.record_log(
+        db,
+        project,
+        user=user,
+        source="web",
+        action="sheet_created",
+        note="",
+        stats=stats,
+        changes=[{"type": "sheet_added", "sheet": name, "rows": 1}],
+        change_count=1,
+        version=version,
+    )
+    return SheetCreateResult(sheet=sheet, version=version, log=log)
 
 
 def delete_sheet(

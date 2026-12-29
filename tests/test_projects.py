@@ -146,6 +146,27 @@ def test_upload_rejects_corrupt_workbook(client, auth):
     assert response.json()["detail"]["code"] == "file.parse_failed"
 
 
+def test_upload_rejects_a_sheet_over_the_row_limit(client, auth, monkeypatch):
+    from app import config
+
+    project = create_project(client, auth)
+    monkeypatch.setattr(config, "MAX_SHEET_ROWS", 3)
+    response = upload_workbook(
+        client,
+        auth,
+        project["id"],
+        make_workbook_bytes({"TooBig": [["h"], [1], [2], [3]]}),
+    )
+    assert response.status_code == 413
+    detail = response.json()["detail"]
+    assert detail["code"] == "sheet.too_many_rows"
+    assert detail["params"]["max_rows"] == 3
+    assert detail["params"]["sheet"] == "TooBig"
+    assert client.get(f"/api/projects/{project['id']}", headers=auth).json()[
+        "current_version_no"
+    ] == 0
+
+
 def test_upload_rejects_empty_file(client, auth):
     project = create_project(client, auth)
     response = upload_workbook(client, auth, project["id"], b"", filename="empty.xlsx")
@@ -250,6 +271,46 @@ def test_save_without_changes_is_a_noop(client, auth):
     assert detail["log_count"] == 2  # creation + initial upload
 
 
+def test_save_rejects_a_stale_sheet_revision(client, auth):
+    project = create_project(client, auth)
+    _import(client, auth, project["id"])
+    sheet_id = _first_sheet_id(client, auth, project["id"])
+    sheet = client.get(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}", headers=auth
+    ).json()
+    base_revision = sheet["revision"]
+    assert base_revision
+
+    first_rows = [list(row) for row in sheet["rows"]]
+    first_rows[1][1] = "Alicia"
+    first = client.put(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}",
+        headers=auth,
+        json={"rows": first_rows, "base_revision": base_revision},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["changed"] is True
+
+    stale_rows = [list(row) for row in sheet["rows"]]
+    stale_rows[1][1] = "Stale writer"
+    stale = client.put(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}",
+        headers=auth,
+        json={"rows": stale_rows, "base_revision": base_revision},
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "sheet.edit_conflict"
+
+    current = client.get(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}", headers=auth
+    ).json()
+    assert current["rows"][1][1] == "Alicia"
+    assert current["revision"] != base_revision
+    assert client.get(f"/api/projects/{project['id']}/versions", headers=auth).json()[
+        "total"
+    ] == 2
+
+
 def test_browser_strings_are_coerced_back_to_the_original_types(client, auth):
     """The grid posts strings; numeric columns must not silently become text."""
     project = create_project(client, auth)
@@ -305,6 +366,44 @@ def test_add_and_delete_rows_are_recorded(client, auth):
     assert removed["log"]["stats"]["rows_deleted"] == 1
 
 
+def test_blank_rows_and_columns_can_be_saved(client, auth):
+    project = create_project(client, auth)
+    _import(client, auth, project["id"])
+    sheet_id = _first_sheet_id(client, auth, project["id"])
+    rows = _sheet_rows(client, auth, project["id"], sheet_id)
+
+    rows.append([None] * len(rows[0]))
+    row_response = client.put(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}",
+        headers=auth,
+        json={"rows": rows},
+    )
+    assert row_response.status_code == 200, row_response.text
+    assert row_response.json()["changed"] is True
+
+    stored = client.get(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}", headers=auth
+    ).json()
+    assert len(stored["rows"]) == len(rows)
+
+    rows_with_column = [list(row) + [None] for row in stored["rows"]]
+    column_response = client.put(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}",
+        headers=auth,
+        json={"rows": rows_with_column},
+    )
+    assert column_response.status_code == 200, column_response.text
+    assert column_response.json()["changed"] is True
+    assert column_response.json()["log"]["stats"]["columns_changed"] == 1
+
+    stored = client.get(
+        f"/api/projects/{project['id']}/sheets/{sheet_id}", headers=auth
+    ).json()
+    expected_columns = len(rows_with_column[0])
+    assert stored["col_count"] == expected_columns
+    assert all(len(row) == expected_columns for row in stored["rows"])
+
+
 def test_sheet_crud(client, auth):
     project = create_project(client, auth)
     _import(client, auth, project["id"])
@@ -313,13 +412,17 @@ def test_sheet_crud(client, auth):
         f"/api/projects/{project['id']}/sheets", headers=auth, json={"name": "Notes"}
     )
     assert created.status_code == 201
-    assert created.json()["name"] == "Notes"
+    created_body = created.json()
+    assert created_body["name"] == "Notes"
+    assert created_body["version"]["version_no"] == 2
+    assert created_body["version"]["action"] == "sheet_created"
+    assert created_body["log"]["action"] == "sheet_created"
     # A new sheet is seeded with a single placeholder header cell, which counts
     # as one spreadsheet row but zero data rows.
-    assert created.json()["row_count"] == 1
-    assert created.json()["col_count"] == 1
-    assert created.json()["position"] == 1
-    new_id = created.json()["id"]
+    assert created_body["row_count"] == 1
+    assert created_body["col_count"] == 1
+    assert created_body["position"] == 1
+    new_id = created_body["id"]
 
     rows = client.get(
         f"/api/projects/{project['id']}/sheets/{new_id}", headers=auth
@@ -351,6 +454,7 @@ def test_sheet_crud(client, auth):
 
     logs = client.get(f"/api/projects/{project['id']}/logs", headers=auth).json()
     actions = [log["action"] for log in logs["items"]]
+    assert "sheet_created" in actions
     assert "sheet_deleted" in actions
     assert "sheet_renamed" in actions
 
@@ -968,7 +1072,7 @@ def test_activity_can_be_scoped_to_one_project(client, auth):
     assert first["id"] != second["id"]
 
 
-def test_activity_only_covers_visible_projects(client, auth):
+def test_activity_is_visible_to_editors_across_projects(client, auth):
     from tests.conftest import create_user, login, role_id_by_name
 
     editor_role = role_id_by_name(client, auth, "editor")
@@ -978,13 +1082,13 @@ def test_activity_only_covers_visible_projects(client, auth):
         + login(client, username="quiet01", password="secret123").json()["access_token"]
     }
 
-    # The admin's project is invisible to this editor, so its activity is too.
+    # Fixed editors have access to every project, so they can see its activity.
     project = create_project(client, auth, name="Admin only")
     _import(client, auth, project["id"])
 
     body = client.get("/api/activity", headers=headers).json()
-    assert body["items"] == []
-    assert body["total"] == 0
+    assert body["total"] == 2
+    assert {item["project_id"] for item in body["items"]} == {project["id"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1054,6 +1158,55 @@ def test_activity_keyword_also_matches_the_note(client, auth):
     )
 
 
+def test_activity_user_filter_and_user_options(client, auth):
+    from tests.conftest import create_user, login, role_id_by_name
+
+    editor_role = role_id_by_name(client, auth, "editor")
+    modifier = create_user(
+        client, auth, username="modifier01", role_id=editor_role
+    )
+    create_user(client, auth, username="observer01")
+    modifier_headers = {
+        "Authorization": "Bearer "
+        + login(client, username="modifier01", password="secret123").json()[
+            "access_token"
+        ]
+    }
+
+    project = create_project(client, modifier_headers, name="Edited by two people")
+    _import(client, modifier_headers, project["id"])
+    sheet_id = _first_sheet_id(client, auth, project["id"])
+    rows = _sheet_rows(client, auth, project["id"], sheet_id)
+    rows[1][1] = "Admin edit"
+    _save_rows(client, auth, project["id"], sheet_id, rows)
+
+    all_activity = client.get("/api/activity", headers=auth).json()
+    all_usernames = {user["username"] for user in all_activity["user_options"]}
+    assert {"admin", "modifier01", "observer01"} <= all_usernames
+
+    project_activity = client.get(
+        f"/api/activity?project_id={project['id']}", headers=auth
+    ).json()
+    assert [user["username"] for user in project_activity["user_options"]] == [
+        "admin",
+        "modifier01",
+    ]
+
+    modifier_activity = client.get(
+        f"/api/activity?user_id={modifier['id']}", headers=auth
+    ).json()
+    assert modifier_activity["total"] == 2
+    assert {item["user_id"] for item in modifier_activity["items"]} == {modifier["id"]}
+
+    me = client.get("/api/auth/me", headers=auth).json()
+    admin_project_activity = client.get(
+        f"/api/activity?project_id={project['id']}&user_id={me['id']}",
+        headers=auth,
+    ).json()
+    assert admin_project_activity["total"] == 1
+    assert admin_project_activity["items"][0]["action"] == "web_edit"
+
+
 def test_activity_date_range_filter(client, auth):
     from datetime import datetime, timedelta, timezone
 
@@ -1109,6 +1262,33 @@ def test_activity_rejects_a_malformed_date(client, auth):
     assert (
         client.get("/api/activity?date_to=2024-13-45", headers=auth).status_code == 422
     )
+
+
+def test_activity_date_filter_uses_the_supplied_timezone_offset(client, auth):
+    from datetime import datetime
+
+    from app import models
+    from app.database import SessionLocal
+
+    project = create_project(client, auth)
+    _import(client, auth, project["id"])
+    with SessionLocal() as db:
+        for log in db.query(models.ChangeLog).all():
+            # 17:30 UTC is already the next calendar day at UTC+08:00.
+            log.created_at = datetime(2026, 1, 1, 17, 30, 0)
+        db.commit()
+
+    utc_day = client.get(
+        "/api/activity?date_from=2026-01-02&date_to=2026-01-02",
+        headers=auth,
+    ).json()
+    assert utc_day["total"] == 0
+
+    china_day = client.get(
+        "/api/activity?date_from=2026-01-02&date_to=2026-01-02&tz_offset_minutes=480",
+        headers=auth,
+    ).json()
+    assert china_day["total"] == 2
 
 
 def test_activity_combines_project_keyword_and_date_filters(client, auth):
@@ -1194,7 +1374,7 @@ def test_project_options_lists_visible_projects_alphabetically(client, auth):
     assert set(options[0]) == {"id", "name"}
 
 
-def test_project_options_only_include_visible_projects(client, auth):
+def test_project_options_include_all_visible_projects(client, auth):
     from tests.conftest import create_user, login, role_id_by_name
 
     editor_role = role_id_by_name(client, auth, "editor")
@@ -1205,13 +1385,16 @@ def test_project_options_only_include_visible_projects(client, auth):
     }
 
     create_project(client, auth, name="Admin only")
-    assert client.get("/api/projects/options", headers=headers).json() == []
+    assert [
+        item["name"]
+        for item in client.get("/api/projects/options", headers=headers).json()
+    ] == ["Admin only"]
 
     create_project(client, headers, name="Mine")
     assert [
         item["name"]
         for item in client.get("/api/projects/options", headers=headers).json()
-    ] == ["Mine"]
+    ] == ["Admin only", "Mine"]
 
 
 def test_project_options_require_the_view_permission(client, auth):

@@ -16,20 +16,16 @@ logger = logging.getLogger("evm.seed")
 def seed_database(db: Session) -> None:
     _seed_roles(db)
     db.flush()
-    _upgrade_builtin_roles(db)
-    db.flush()
     _retire_admin_role(db)
+    db.flush()
+    _retire_custom_roles(db)
     db.flush()
     _seed_admin(db)
     db.commit()
 
 
 def _seed_roles(db: Session) -> None:
-    """Create the built-in roles and re-sync the system ones.
-
-    ``manager`` is the only system role: its permission set always follows the
-    catalogue, so the built-in ``Admin`` account can never lose its rights.
-    """
+    """Create and enforce the three fixed roles from the permission catalogue."""
     for spec in permissions.DEFAULT_ROLES:
         role = db.query(models.Role).filter(models.Role.name == spec["name"]).first()
         if role is None:
@@ -41,42 +37,68 @@ def _seed_roles(db: Session) -> None:
             role.permissions = list(spec["permissions"])
             db.add(role)
             logger.info("seeded role '%s'", spec["name"])
-        elif spec["is_system"]:
-            # System roles must always grant everything.
+        else:
+            # The simple role model is authoritative on every start-up: names,
+            # descriptions, system flags and permissions always follow the spec.
             role.is_system = True
-            role.permissions = list(permissions.ALL_PERMISSIONS)
+            role.description = spec["description"]
+            role.permissions = list(spec["permissions"])
 
 
-def _upgrade_builtin_roles(db: Session) -> None:
-    """Bring the built-in non-system roles up to the current specification.
+def _retire_custom_roles(db: Session) -> None:
+    """Migrate users off custom roles and remove those roles.
 
-    Splitting ``project.delete`` out of ``project.edit`` would otherwise take
-    the ability to remove a project away from every existing editor.  A role is
-    only touched while its stored permissions still match the set an earlier
-    release shipped — the moment an administrator edits them, the row is theirs
-    and is left alone.
+    Existing installations may still contain role rows created by the earlier
+    free-form permission editor.  Preserve the closest fixed capability level:
+    user administrators become managers, project writers become editors, and
+    everyone else becomes a viewer.
     """
-    for spec in permissions.DEFAULT_ROLES:
-        if spec["is_system"]:
+    fixed = {
+        role.name: role
+        for role in db.query(models.Role)
+        .filter(models.Role.name.in_(permissions.FIXED_ROLE_NAMES))
+        .all()
+    }
+    if len(fixed) != len(permissions.FIXED_ROLE_NAMES):
+        return
+
+    for role in db.query(models.Role).all():
+        if role.name in permissions.FIXED_ROLE_NAMES:
             continue
-        legacy = permissions.LEGACY_ROLE_PERMISSIONS.get(spec["name"])
-        if legacy is None:
-            continue
-        role = db.query(models.Role).filter(models.Role.name == spec["name"]).first()
-        if role is None or role.is_system:
-            continue
-        if role.permissions != sorted(set(legacy)):
-            continue
-        wanted = sorted(set(spec["permissions"]))
-        if role.permissions == wanted:
-            continue
-        role.permissions = wanted
-        logger.warning(
-            "role '%s' still carried the pre-%s permission set — upgraded to %s",
-            role.name,
-            "delete-split",
-            ", ".join(wanted),
+        if role.has(permissions.USER_EDIT):
+            target = fixed[permissions.ADMIN_ROLE]
+        elif any(
+            role.has(code)
+            for code in (
+                permissions.PROJECT_EDIT,
+                permissions.PROJECT_DELETE,
+                permissions.PROJECT_EDIT_ALL,
+                permissions.PROJECT_DELETE_ALL,
+            )
+        ):
+            target = fixed[permissions.EDITOR_ROLE]
+        else:
+            target = fixed[permissions.VIEWER_ROLE]
+
+        moved = (
+            db.query(models.User).filter(models.User.role_id == role.id).count()
         )
+        if moved:
+            db.query(models.User).filter(models.User.role_id == role.id).update(
+                {models.User.role_id: target.id}, synchronize_session=False
+            )
+        db.delete(role)
+        logger.warning(
+            "custom role '%s' retired — %d account(s) moved to '%s'",
+            role.name,
+            moved,
+            target.name,
+        )
+
+    db.query(models.User).filter(models.User.role_id.is_(None)).update(
+        {models.User.role_id: fixed[permissions.VIEWER_ROLE].id},
+        synchronize_session=False,
+    )
 
 
 def _retire_admin_role(db: Session) -> None:
@@ -92,13 +114,14 @@ def _retire_admin_role(db: Session) -> None:
         .filter(func.lower(models.Role.name) == permissions.LEGACY_ADMIN_ROLE.lower())
         .first()
     )
-    # Only the seeded role is retired; a hand-made role of the same name is kept.
+    # Only the old seeded role is handled here; any other role with this name
+    # is retired by _retire_custom_roles below.
     if legacy is None or not legacy.is_system:
         return
 
     replacement = (
         db.query(models.Role)
-        .filter(models.Role.name == permissions.DEFAULT_USER_ROLE)
+        .filter(models.Role.name == permissions.ADMIN_ROLE)
         .first()
     )
     moved = db.query(models.User).filter(models.User.role_id == legacy.id).count()
@@ -109,7 +132,7 @@ def _retire_admin_role(db: Session) -> None:
     db.delete(legacy)
     logger.warning(
         "the 'admin' role was merged into '%s' — %d account(s) moved",
-        permissions.DEFAULT_USER_ROLE,
+        permissions.ADMIN_ROLE,
         moved,
     )
 
@@ -125,7 +148,7 @@ def _seed_admin(db: Session) -> None:
     # The account always carries the built-in full-access role (``manager``).
     full_access_role = (
         db.query(models.Role)
-        .filter(models.Role.name == permissions.DEFAULT_USER_ROLE)
+        .filter(models.Role.name == permissions.ADMIN_ROLE)
         .first()
     )
 

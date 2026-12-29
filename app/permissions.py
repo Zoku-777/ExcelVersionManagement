@@ -40,9 +40,9 @@ PROJECT_DELETE_ALL = "project.delete_all"
 #: Ordered catalogue used by the UI to render the permission matrix.
 #:
 #: ``implies`` lists what a code automatically grants.  It is the single source
-#: of truth for the back end (:func:`expand_permissions`) *and* for the role
-#: editor in the browser, which is served this exact structure by
-#: ``GET /api/permissions`` — so the two can never drift apart.
+#: of truth for the back end (:func:`expand_permissions`); the same structure is
+#: served by ``GET /api/permissions`` and used by the profile page to render
+#: permission chips, so the two can never drift apart.
 #:
 #: Two rules hold throughout, and the table below is a direct transcription:
 #:
@@ -53,13 +53,13 @@ PERMISSION_CATALOGUE: list[dict[str, Any]] = [
     {
         "code": USER_VIEW,
         "group": "users",
-        "label": "View users and roles",
+        "label": "View users",
         "implies": [],
     },
     {
         "code": USER_EDIT,
         "group": "users",
-        "label": "Manage users and roles",
+        "label": "Manage users",
         "implies": [USER_VIEW],
     },
     {
@@ -129,60 +129,54 @@ def expand_permissions(codes: Iterable[str]) -> list[str]:
 def is_granted_by_other(code: str, granted: Iterable[str]) -> bool:
     """True when *code* is held only because some other code implies it.
 
-    The role editor uses this to mark the checkboxes the user did not have to
-    tick, so the difference between "chosen" and "came along" stays visible.
+    Kept for the permission helpers and tests that inspect which codes are
+    explicit versus inherited.
     """
     others = {str(entry) for entry in granted} - {code}
     return bool(others) and code in set(expand_permissions(others))
 
 
-#: Role assigned to newly created users when none is given explicitly.  It is
-#: also the role of the built-in ``Admin`` account.
-DEFAULT_USER_ROLE = "manager"
+#: Fixed role names exposed by the simplified three-role model.
+ADMIN_ROLE = "manager"
+EDITOR_ROLE = "editor"
+VIEWER_ROLE = "viewer"
+FIXED_ROLE_NAMES = (ADMIN_ROLE, EDITOR_ROLE, VIEWER_ROLE)
+
+#: Role assigned to newly created users when none is given explicitly.
+DEFAULT_USER_ROLE = VIEWER_ROLE
 
 #: Username the built-in administrator used before it became fixed.
 LEGACY_ADMIN_USERNAME = "admin"
 
 #: Role the administrator rights used to live in.  The ``admin`` and ``manager``
 #: roles were always identical, so they were merged into
-#: :data:`DEFAULT_USER_ROLE` and the seeder migrates users off the old name.
+#: :data:`ADMIN_ROLE` and the seeder migrates users off the old name.
 LEGACY_ADMIN_ROLE = "admin"
 
-#: Roles seeded on first start-up.  ``manager`` is the only system role: it
-#: always carries the full permission set and can neither be renamed nor
-#: deleted, which is what keeps the built-in ``Admin`` account capable.
+#: The three fixed roles of the simplified model.  All are system-managed and
+#: rewritten from this table on every start-up; the UI no longer offers custom
+#: role editing.
 #:
-#: ``editor`` and ``viewer`` deliberately stay in the own-project scope: they
-#: get no ``*_all`` code, which is what "manages its own projects" means in the
-#: permission model rather than in prose.
+#: * manager — system management plus every project permission;
+#: * editor  — create, view, edit and delete every project;
+#: * viewer  — view and download every project.
 DEFAULT_ROLES: list[dict[str, Any]] = [
     {
         "name": "manager",
-        "description": "Full access — manages users, roles and every project",
+        "description": "Administrator — manages users and every project",
         "is_system": True,
         "permissions": list(ALL_PERMISSIONS),
     },
     {
         "name": "editor",
-        "description": "Full access to their own projects",
-        "is_system": False,
-        "permissions": [PROJECT_VIEW, PROJECT_EDIT, PROJECT_DELETE],
+        "description": "Editor — creates, edits and deletes every project",
+        "is_system": True,
+        "permissions": [PROJECT_VIEW_ALL, PROJECT_EDIT_ALL, PROJECT_DELETE_ALL],
     },
     {
         "name": "viewer",
-        "description": "Read-only access to their own projects",
-        "is_system": False,
-        "permissions": [PROJECT_VIEW],
+        "description": "Viewer — read-only access to every project",
+        "is_system": True,
+        "permissions": [PROJECT_VIEW_ALL],
     },
 ]
-
-#: Permission sets earlier releases shipped for the built-in non-system roles.
-#:
-#: Splitting ``project.delete`` out of ``project.edit`` would otherwise strip a
-#: capability from every existing editor, so the seeder upgrades a built-in role
-#: in place — but only while its stored set still matches the entry below, i.e.
-#: while nobody has customised it.
-LEGACY_ROLE_PERMISSIONS: dict[str, list[str]] = {
-    "editor": [PROJECT_VIEW, PROJECT_EDIT],
-    "viewer": [PROJECT_VIEW],
-}

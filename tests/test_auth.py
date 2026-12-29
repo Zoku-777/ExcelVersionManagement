@@ -84,6 +84,26 @@ def test_change_password_happy_path_and_login_with_new_password(client, auth):
     assert login(client, password="brand-new-pass").status_code == 200
 
 
+def test_change_password_invalidates_old_tokens_and_returns_a_new_one(client, auth):
+    response = client.post(
+        "/api/auth/change-password",
+        headers=auth,
+        json={"current_password": ADMIN_PASSWORD, "new_password": "brand-new-pass"},
+    )
+    assert response.status_code == 200, response.text
+    replacement = response.json()["access_token"]
+    assert replacement
+
+    old_token = client.get("/api/auth/me", headers=auth)
+    assert old_token.status_code == 401
+    assert old_token.json()["detail"]["code"] == "auth.invalid_token"
+
+    fresh = client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {replacement}"}
+    )
+    assert fresh.status_code == 200
+
+
 def test_change_password_rejects_wrong_current_password(client, auth):
     response = client.post(
         "/api/auth/change-password",

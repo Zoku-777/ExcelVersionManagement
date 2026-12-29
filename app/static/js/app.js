@@ -3,14 +3,13 @@
  */
 import { api, getToken, setToken, setUnauthorizedHandler } from './api.js';
 import { applyStaticTranslations, onLangChange, t, toggleLang } from './i18n.js';
-import { esc, icon, toastError } from './ui.js';
+import { esc, icon, roleLabel, toastError } from './ui.js';
 
 import * as loginView from './views/login.js';
 import * as logsView from './views/logs.js';
 import * as profileView from './views/profile.js';
 import * as projectDetailView from './views/projectDetail.js';
 import * as projectsView from './views/projects.js';
-import * as rolesView from './views/roles.js';
 import * as usersView from './views/users.js';
 
 const THEME_KEY = 'evm.theme';
@@ -70,7 +69,6 @@ const routes = [
     { path: /^#\/projects\/?$/, view: projectsView, perm: 'project.view', nav: 'projects' },
     { path: /^#\/logs\/?$/, view: logsView, perm: 'project.view', nav: 'logs' },
     { path: /^#\/users\/?$/, view: usersView, perm: 'user.view', nav: 'users' },
-    { path: /^#\/roles\/?$/, view: rolesView, perm: 'user.view', nav: 'roles' },
     { path: /^#\/profile\/?$/, view: profileView, perm: null, nav: 'profile' },
 ];
 
@@ -155,7 +153,6 @@ function ensureShell() {
         ${navItem('projects', 'table', t('nav.projects'), 'project.view')}
         ${navItem('logs', 'history', t('nav.logs'), 'project.view')}
         ${navItem('users', 'users', t('nav.users'), 'user.view')}
-        ${navItem('roles', 'shield', t('nav.roles'), 'user.view')}
 
         <div class="nav-section">${esc(t('nav.sectionAccount'))}</div>
         ${navItem('profile', 'folder', t('nav.profile'), null)}
@@ -166,7 +163,7 @@ function ensureShell() {
             <span class="avatar">${esc(initials(ctx.user.display_name || ctx.user.username))}</span>
             <span class="user-card__meta">
               <span class="user-card__name">${esc(ctx.user.display_name || ctx.user.username)}</span>
-              <span class="user-card__role">${esc(ctx.user.role_name || t('users.noRole'))}</span>
+              <span class="user-card__role">${esc(roleLabel(ctx.user.role_name))}</span>
             </span>
           </div>
         </div>

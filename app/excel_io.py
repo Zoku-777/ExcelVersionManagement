@@ -21,6 +21,15 @@ class ExcelError(Exception):
     """Raised when a workbook cannot be parsed."""
 
 
+class ExcelTooManyRowsError(ExcelError):
+    """Raised when a worksheet exceeds ``MAX_SHEET_ROWS``."""
+
+    def __init__(self, sheet_name: str, max_rows: int) -> None:
+        super().__init__(f"worksheet '{sheet_name}' exceeds {max_rows} rows")
+        self.sheet_name = sheet_name
+        self.max_rows = max_rows
+
+
 @dataclass
 class ParsedSheet:
     name: str
@@ -51,11 +60,17 @@ def parse_xlsx(source: bytes | str | Path | io.BufferedIOBase) -> list[ParsedShe
             rows: list[list[Any]] = []
             try:
                 for raw_row in worksheet.iter_rows(values_only=True):
-                    rows.append([to_jsonable(cell) for cell in raw_row])
                     if len(rows) >= config.MAX_SHEET_ROWS:
-                        break
-            except Exception:  # noqa: BLE001 - corrupted sheet, keep the rest
-                rows = rows or []
+                        raise ExcelTooManyRowsError(
+                            worksheet.title, config.MAX_SHEET_ROWS
+                        )
+                    rows.append([to_jsonable(cell) for cell in raw_row])
+            except ExcelTooManyRowsError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - openpyxl raises many types
+                raise ExcelError(
+                    f"failed to read worksheet '{worksheet.title}': {exc}"
+                ) from exc
             sheets.append(
                 ParsedSheet(
                     name=worksheet.title,

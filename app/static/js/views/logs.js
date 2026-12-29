@@ -2,6 +2,7 @@
 import { api } from '../api.js';
 import { t } from '../i18n.js';
 import {
+    bindSearch,
     btn,
     emptyState,
     esc,
@@ -11,6 +12,7 @@ import {
     logItem,
     modal,
     searchBox,
+    setBusy,
     spinner,
     toastError,
 } from '../ui.js';
@@ -24,10 +26,13 @@ const state = {
     activity: null,
     projects: [],
     projectId: '',
+    userId: '',
+    users: [],
     q: '',
     comment: '',
     from: '',
     to: '',
+    searching: false,
 };
 
 export async function render(mount, ctx) {
@@ -35,10 +40,13 @@ export async function render(mount, ctx) {
         activity: null,
         projects: [],
         projectId: '',
+        userId: '',
+        users: [],
         q: '',
         comment: '',
         from: '',
         to: '',
+        searching: false,
     });
 
     mount.innerHTML = spinner();
@@ -51,14 +59,29 @@ async function load(mount, ctx) {
         state.activity = await api.activity({
             limit: ACTIVITY_LIMIT,
             project_id: state.projectId,
+            user_id: state.userId,
             q: state.q,
             comment: state.comment,
             date_from: state.from,
             date_to: state.to,
+            // Minutes east of UTC, so the server can treat the selected dates
+            // as local calendar days rather than UTC days.
+            tz_offset_minutes: -new Date().getTimezoneOffset(),
         });
+        state.users = state.activity.user_options || [];
+        if (
+            state.userId &&
+            !state.users.some((user) => String(user.id) === String(state.userId))
+        ) {
+            // The selected user may have been deleted (or no longer belong to
+            // this project after a refresh); fall back to the unfiltered list.
+            state.userId = '';
+            return load(mount, ctx);
+        }
     } catch (error) {
         toastError(error);
         state.activity = { total: 0, items: [] };
+        state.users = [];
     }
     paint(mount, ctx);
 }
@@ -105,10 +128,22 @@ function filterBar() {
         ),
     ].join('');
 
-    const dirty = Boolean(state.projectId || state.q || state.comment || state.from || state.to);
+    const userOptions = [
+        `<option value="">${esc(t('logs.allUsers'))}</option>`,
+        ...state.users.map(
+            (user) =>
+                `<option value="${user.id}" ${String(user.id) === String(state.userId) ? 'selected' : ''
+                }>${esc(user.display_name ? `${user.display_name} (@${user.username})` : user.username)}</option>`
+        ),
+    ].join('');
+
+    const dirty = Boolean(
+        state.projectId || state.userId || state.q || state.comment || state.from || state.to
+    );
     return `
     <div class="toolbar">
       ${filterField(t('logs.project'), `<select class="input" data-log-project>${projectOptions}</select>`)}
+      ${filterField(t('logs.modifier'), `<select class="input" data-log-user>${userOptions}</select>`)}
       ${filterField(
         t('logs.content'),
         searchBox({
@@ -148,6 +183,17 @@ function bind(mount, ctx) {
     if (project) {
         project.addEventListener('change', async () => {
             state.projectId = project.value;
+            // Candidate editors depend on the selected project, so restart the
+            // user filter instead of silently keeping an inapplicable person.
+            state.userId = '';
+            await reload();
+        });
+    }
+
+    const user = mount.querySelector('[data-log-user]');
+    if (user) {
+        user.addEventListener('change', async () => {
+            state.userId = user.value;
             await reload();
         });
     }
@@ -168,40 +214,24 @@ function bind(mount, ctx) {
         });
     }
 
-    /* Keyword search covers the modified *content* (before and after values). */
-    const search = mount.querySelector('[data-log-search]');
-    let timer = null;
-    if (search) {
-        search.addEventListener('input', () => {
-            clearTimeout(timer);
-            timer = setTimeout(async () => {
-                state.q = search.value.trim();
-                await load(mount, ctx);
-                const next = mount.querySelector('[data-log-search]');
-                if (next) {
-                    next.focus();
-                    next.setSelectionRange(next.value.length, next.value.length);
-                }
-            }, 320);
-        });
-    }
-
-    /* The comment box only matches the author's comment for the version. */
-    const comment = mount.querySelector('[data-log-comment]');
-    if (comment) {
-        comment.addEventListener('input', () => {
-            clearTimeout(timer);
-            timer = setTimeout(async () => {
-                state.comment = comment.value.trim();
-                await load(mount, ctx);
-                const next = mount.querySelector('[data-log-comment]');
-                if (next) {
-                    next.focus();
-                    next.setSelectionRange(next.value.length, next.value.length);
-                }
-            }, 320);
-        });
-    }
+    // Keyword search covers the modified *content* (before and after values);
+    // the comment box only matches the author's comment for the version. Both
+    // run only on magnifier click / Enter, and always read both inputs so a
+    // pending value in the other box is not silently ignored.
+    bindSearch(mount, async (input) => {
+        if (!input.matches('[data-log-search], [data-log-comment]') || state.searching) return;
+        state.searching = true;
+        const content = mount.querySelector('[data-log-search]');
+        const comment = mount.querySelector('[data-log-comment]');
+        if (content) state.q = content.value.trim();
+        if (comment) state.comment = comment.value.trim();
+        setBusy(mount.querySelector('.card'), true, t('common.searching'));
+        try {
+            await load(mount, ctx);
+        } finally {
+            state.searching = false;
+        }
+    });
 
     mount.__clickHandler = async (event) => {
         const detail = event.target.closest('[data-log-detail]');
@@ -227,6 +257,7 @@ function bind(mount, ctx) {
 
         if (event.target.closest('[data-action="reset-filter"]')) {
             state.projectId = '';
+            state.userId = '';
             state.q = '';
             state.comment = '';
             state.from = '';

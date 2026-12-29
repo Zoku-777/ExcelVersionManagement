@@ -1,4 +1,8 @@
-"""Role and permission management endpoints."""
+"""Read-only role and permission catalogue endpoints.
+
+The three fixed roles are migrated and enforced by ``app/seed.py``; the write
+endpoints are kept only to answer with a stable, translatable error code.
+"""
 
 from __future__ import annotations
 
@@ -21,28 +25,14 @@ def _role_or_404(db: Session, role_id: int) -> models.Role:
     return role
 
 
-def _validate_permissions(codes: list[str]) -> list[str]:
-    """Check the codes and return them closed over the implication rules.
-
-    The closure is what makes the model coherent: sending ``project.edit``
-    alone still stores ``project.view``, so a role can never end up able to
-    change a project it is not allowed to open.
-    """
-    unknown = [c for c in codes if c not in permissions.ALL_PERMISSIONS]
-    if unknown:
-        raise api_error(400, "role.unknown_permission", codes=",".join(unknown))
-    return permissions.expand_permissions(codes)
-
-
 @router.get("/permissions")
 def list_permissions(
     _: models.User = Depends(get_current_user),
 ) -> list[dict]:
     """The permission matrix, implication rules included.
 
-    The role editor in the browser renders straight from this payload, so the
-    live "ticking this also grants that" behaviour is driven by the same table
-    the back end enforces.
+    The profile page renders its permission chips from this payload, so the
+    labels and grouping come from the same table the back end enforces.
     """
     return permission_catalogue()
 
@@ -76,23 +66,9 @@ def create_role(
     _: models.User = Depends(require_permission(permissions.USER_EDIT)),
     db: Session = Depends(get_db),
 ) -> dict:
-    name = payload.name.strip()
-    exists = (
-        db.query(models.Role)
-        .filter(func.lower(models.Role.name) == name.lower())
-        .first()
-    )
-    if exists:
-        raise api_error(409, "role.name_taken")
-
-    role = models.Role(
-        name=name, description=payload.description or "", is_system=False
-    )
-    role.permissions = _validate_permissions(payload.permissions)
-    db.add(role)
-    db.commit()
-    db.refresh(role)
-    return role_to_dict(role)
+    # The simplified three-role model is fixed; custom role data from older
+    # releases is migrated to one of the built-in roles on start-up.
+    raise api_error(400, "role.fixed_roles_only")
 
 
 @router.patch("/roles/{role_id}")
@@ -105,27 +81,7 @@ def update_role(
     role = _role_or_404(db, role_id)
     if role.is_system:
         raise api_error(400, "role.system_locked")
-
-    if payload.name is not None:
-        name = payload.name.strip()
-        clash = (
-            db.query(models.Role)
-            .filter(
-                func.lower(models.Role.name) == name.lower(), models.Role.id != role.id
-            )
-            .first()
-        )
-        if clash:
-            raise api_error(409, "role.name_taken")
-        role.name = name
-    if payload.description is not None:
-        role.description = payload.description
-    if payload.permissions is not None:
-        role.permissions = _validate_permissions(payload.permissions)
-
-    db.commit()
-    db.refresh(role)
-    return role_to_dict(role)
+    raise api_error(400, "role.fixed_roles_only")
 
 
 @router.delete("/roles/{role_id}")
@@ -137,9 +93,4 @@ def delete_role(
     role = _role_or_404(db, role_id)
     if role.is_system:
         raise api_error(400, "role.system_locked")
-    in_use = db.query(models.User).filter(models.User.role_id == role.id).count()
-    if in_use:
-        raise api_error(409, "role.in_use", count=in_use)
-    db.delete(role)
-    db.commit()
-    return {"ok": True}
+    raise api_error(400, "role.fixed_roles_only")

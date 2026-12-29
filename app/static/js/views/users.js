@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { formatDate, t } from '../i18n.js';
 import {
     badge,
+    bindSearch,
     btn,
     confirmDialog,
     emptyState,
@@ -11,14 +12,17 @@ import {
     filterField,
     modal,
     pagination,
+    roleLabel,
     searchBox,
     select,
+    setBusy,
     spinner,
     toast,
     toastError,
 } from '../ui.js';
 
 const PAGE_SIZE = 15;
+const FIXED_ROLE_ORDER = ['manager', 'editor', 'viewer'];
 
 const state = {
     page: 1,
@@ -31,6 +35,7 @@ const state = {
     roles: [],
     canEdit: false,
     currentUserId: null,
+    searching: false,
 };
 
 export async function render(mount, ctx) {
@@ -39,6 +44,7 @@ export async function render(mount, ctx) {
         q: '',
         roleId: '',
         isActive: '',
+        searching: false,
         canEdit: ctx.user.permissions.includes('user.edit'),
         currentUserId: ctx.user.id,
     });
@@ -62,6 +68,11 @@ async function load(mount, ctx) {
             role_id: state.roleId,
             is_active: state.isActive,
         });
+        const lastPage = Math.max(Math.ceil(payload.total / PAGE_SIZE), 1);
+        if (!payload.items.length && state.page > lastPage) {
+            state.page = lastPage;
+            return load(mount, ctx);
+        }
         state.items = payload.items;
         state.total = payload.total;
         state.pages = Math.max(Math.ceil(payload.total / PAGE_SIZE), 1);
@@ -75,14 +86,18 @@ async function load(mount, ctx) {
 }
 
 function roleOptions({ includeEmpty = true } = {}) {
-    const options = state.roles.map((role) => ({ value: role.id, label: role.name }));
+    const options = FIXED_ROLE_ORDER.map((name) =>
+        state.roles.find((role) => role.name === name)
+    )
+        .filter(Boolean)
+        .map((role) => ({ value: role.id, label: roleLabel(role.name) }));
     return includeEmpty ? [{ value: '', label: t('common.all') }, ...options] : options;
 }
 
-/** Role preselected for a brand new user — ``manager`` unless it is missing. */
+/** Role preselected for a brand new user — the least-privileged viewer. */
 function defaultRoleId() {
-    const manager = state.roles.find((role) => role.name === 'manager');
-    if (manager) return manager.id;
+    const viewer = state.roles.find((role) => role.name === 'viewer');
+    if (viewer) return viewer.id;
     return state.roles.length ? state.roles[0].id : '';
 }
 
@@ -180,7 +195,7 @@ function table() {
                   </div>
                 </td>
                 <td><span class="cell-muted">${esc(user.email || '—')}</span></td>
-                <td>${user.role_name ? badge(user.role_name, 'brand') : `<span class="cell-muted">${esc(t('users.noRole'))}</span>`}</td>
+                <td>${user.role_name ? badge(roleLabel(user.role_name), 'brand') : `<span class="cell-muted">${esc(t('users.noRole'))}</span>`}</td>
                 <td>${user.is_active ? badge(t('users.active'), 'success') : badge(t('users.inactive'), 'danger')}</td>
                 <td><span class="cell-muted">${esc(formatDate(user.last_login_at))}</span></td>
                 <td>
@@ -223,20 +238,17 @@ function table() {
 
 function bind(mount, ctx) {
     if (mount.__clickHandler) mount.removeEventListener('click', mount.__clickHandler);
-    const search = mount.querySelector('[data-search]');
-    let timer = null;
-    search.addEventListener('input', () => {
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-            state.q = search.value.trim();
-            state.page = 1;
+    bindSearch(mount, async (input) => {
+        if (!input.matches('[data-search]') || state.searching) return;
+        state.searching = true;
+        state.q = input.value.trim();
+        state.page = 1;
+        setBusy(mount.querySelector('.card'), true, t('common.searching'));
+        try {
             await load(mount, ctx);
-            const next = mount.querySelector('[data-search]');
-            if (next) {
-                next.focus();
-                next.setSelectionRange(next.value.length, next.value.length);
-            }
-        }, 320);
+        } finally {
+            state.searching = false;
+        }
     });
 
     mount.querySelector('[data-role]').addEventListener('change', async (event) => {
@@ -313,7 +325,7 @@ function userForm(mount, ctx, user) {
     const isNew = !user;
     const locked = Boolean(user && user.is_system);
     // "No role" is never offered as a choice — only shown when a legacy row
-    // really has none — and new accounts start on the manager role.
+    // really has none — and new accounts start on the viewer role.
     const roleChoices = [
         ...(user && !user.role_id ? [{ value: '', label: t('users.noRole') }] : []),
         ...roleOptions({ includeEmpty: false }),
@@ -350,7 +362,7 @@ function userForm(mount, ctx, user) {
                 value: user ? user.role_id ?? '' : defaultRoleId(),
                 options: roleChoices,
                 attrs: locked ? 'disabled' : '',
-                hint: isNew ? t('users.defaultRoleHint') : locked ? t('users.protectedHint') : '',
+                hint: locked ? t('users.protectedHint') : t('users.roleHint'),
             })}
         </div>
         <p class="field__hint" data-error hidden></p>

@@ -4,6 +4,7 @@ import { formatDate, t, versionLabel } from '../i18n.js';
 import {
     actionLabel,
     badge,
+    bindSearch,
     btn,
     confirmDialog,
     emptyState,
@@ -14,6 +15,7 @@ import {
     pagination,
     promptComment,
     searchBox,
+    setBusy,
     sourceKind,
     sourceLabel,
     spinner,
@@ -47,6 +49,7 @@ const state = {
     owners: [],
     canEdit: false,
     canSeeAll: false,
+    searching: false,
 };
 
 export async function render(mount, ctx) {
@@ -56,6 +59,7 @@ export async function render(mount, ctx) {
         ownerId: '',
         status: '',
         owners: [],
+        searching: false,
         canEdit: ctx.user.permissions.includes('project.edit'),
         canSeeAll:
             ctx.user.permissions.includes('project.view_all') ||
@@ -260,20 +264,17 @@ function row(project) {
 
 function bind(mount, ctx) {
     if (mount.__clickHandler) mount.removeEventListener('click', mount.__clickHandler);
-    const search = mount.querySelector('[data-search]');
-    let timer = null;
-    search.addEventListener('input', () => {
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-            state.q = search.value.trim();
-            state.page = 1;
+    bindSearch(mount, async (input) => {
+        if (!input.matches('[data-search]') || state.searching) return;
+        state.searching = true;
+        state.q = input.value.trim();
+        state.page = 1;
+        setBusy(mount.querySelector('.card'), true, t('common.searching'));
+        try {
             await load(mount, ctx);
-            const next = mount.querySelector('[data-search]');
-            if (next) {
-                next.focus();
-                next.setSelectionRange(next.value.length, next.value.length);
-            }
-        }, 320);
+        } finally {
+            state.searching = false;
+        }
     });
 
     /* -------------------------------------------------------------- filters */
@@ -308,18 +309,22 @@ function bind(mount, ctx) {
         const exportButton = event.target.closest('[data-export]');
         if (exportButton) {
             const project = state.items.find((item) => String(item.id) === exportButton.dataset.export);
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.exporting'));
             try {
                 await download(`/projects/${exportButton.dataset.export}/export`, `${project ? project.name : 'export'}.xlsx`);
                 toast(t('common.export'), 'success');
             } catch (error) {
                 toastError(error);
+            } finally {
+                setBusy(card, false);
             }
             return;
         }
 
         const importButton = event.target.closest('[data-import]');
         if (importButton) {
-            importInto(importButton.dataset.import);
+            importInto(importButton.dataset.import, mount);
             return;
         }
 
@@ -402,12 +407,13 @@ function createProject(ctx, mount) {
                         return false;
                     }
                     errorNode.hidden = true;
+                    const file = form.file.files && form.file.files[0];
+                    const comment = form.note.value.trim();
+                    setBusy(overlay, true, file ? t('common.uploading') : t('common.processing'));
                     try {
                         /* The comment is spent on the initial upload when a file
                            is attached; without one it lands on the creation log
                            so a typed comment is never silently dropped. */
-                        const file = form.file.files && form.file.files[0];
-                        const comment = form.note.value.trim();
                         const project = await api.createProject({
                             name,
                             description: form.description.value.trim(),
@@ -432,6 +438,8 @@ function createProject(ctx, mount) {
                         errorNode.textContent = error.text;
                         errorNode.hidden = false;
                         return false;
+                    } finally {
+                        setBusy(overlay, false);
                     }
                     return true;
                 },
@@ -440,7 +448,7 @@ function createProject(ctx, mount) {
     });
 }
 
-function importInto(projectId) {
+function importInto(projectId, mount) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.xlsx,.xlsm';
@@ -461,13 +469,20 @@ function importInto(projectId) {
                 message: t('project.uploadCommentFile', { name: file.name }),
                 confirmLabel: t('common.import'),
                 icon: 'upload',
+                hint: t('project.valuesOnlyHint'),
             });
             if (comment === null) return;
-            const result = await upload(`/projects/${projectId}/upload`, file, {
-                fields: { note: comment },
-            });
-            toast(t('project.saved', { n: result.version ? versionLabel(result.version.version_no) : versionLabel(1) }), 'success');
-            location.hash = `#/projects/${projectId}`;
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.uploading'));
+            try {
+                const result = await upload(`/projects/${projectId}/upload`, file, {
+                    fields: { note: comment },
+                });
+                toast(t('project.saved', { n: result.version ? versionLabel(result.version.version_no) : versionLabel(1) }), 'success');
+                location.hash = `#/projects/${projectId}`;
+            } finally {
+                setBusy(card, false);
+            }
         } catch (error) {
             toastError(error);
         } finally {

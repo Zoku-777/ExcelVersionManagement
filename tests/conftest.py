@@ -24,10 +24,11 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from openpyxl import Workbook  # noqa: E402
 
-from app import config  # noqa: E402
+from app import config, models  # noqa: E402
 from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.seed import seed_database  # noqa: E402
+from app.serializers import role_to_dict  # noqa: E402
 
 ADMIN_USERNAME = "admin"
 ADMIN_PASSWORD = "admin123"
@@ -165,10 +166,13 @@ def role_id_by_name(client, headers, name: str) -> int:
 
 
 def create_role(client, headers, name, permissions) -> dict:
-    response = client.post(
-        "/api/roles",
-        headers=headers,
-        json={"name": name, "description": "", "permissions": list(permissions)},
-    )
-    assert response.status_code == 201, response.text
-    return response.json()
+    """Insert a legacy-style custom role directly for permission-engine tests."""
+    with SessionLocal() as db:
+        role = models.Role(name=name, description="", is_system=False)
+        role.permissions = list(permissions)
+        db.add(role)
+        db.commit()
+        db.refresh(role)
+        data = role_to_dict(role)
+        data["user_count"] = 0
+        return data

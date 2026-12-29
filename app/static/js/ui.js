@@ -43,6 +43,7 @@ export function icon(name, size = 16) {
         search: 'M6.5 1a5.5 5.5 0 014.3 8.9l3.6 3.6-1.1 1.1-3.6-3.6A5.5 5.5 0 116.5 1zm0 1.6a3.9 3.9 0 100 7.8 3.9 3.9 0 000-7.8z',
         chevron: 'M5.7 3.3L10.4 8l-4.7 4.7-1.1-1.1L8.1 8 4.6 4.4l1.1-1.1z',
         'chevron-down': 'M3.3 5.6L8 10.3l4.7-4.7 1.1 1.1L8 12.5l-5.8-5.8 1.1-1.1z',
+        'last-page': 'M12 3h2v10h-2V3zM4 3l6 5-6 5V3z',
         filter: 'M2 2.5h12l-4.7 5.4v5.6l-2.6-1.3V7.9L2 2.5z',
         eye: 'M8 3.2c3.4 0 6.3 2.2 7.6 4.8-1.3 2.6-4.2 4.8-7.6 4.8s-6.3-2.2-7.6-4.8C1.7 5.4 4.6 3.2 8 3.2zm0 1.6a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zm0 1.7a1.5 1.5 0 110 3 1.5 1.5 0 010-3z',
         pin: 'M11 1.4l3.6 3.6-1.4 1.4-.7-.7-3 3v2.5L7 8.7 2.7 13 1.4 11.7 5.7 7.4 3.1 4.8h2.5l3-3-.7-.7L11 1.4z',
@@ -88,8 +89,12 @@ export function linkBtn(label, href, { icon: glyph = 'folder', kind = 'ghost', s
  * instead of above it, which is what the dense grid toolbar uses.
  */
 export function filterField(label, control, { attrs = '', inline = false } = {}) {
-    const tag = inline ? 'div' : 'label';
-    return `<${tag} class="filter-field${inline ? ' filter-field--inline' : ''}"${inline ? ` role="group" aria-label="${esc(label)}"` : ''}${attrs ? ` ${attrs}` : ''}>
+    // A search box contains a submit button, so it cannot live inside a
+    // <label> (a label may contain only one labelable control). Use a named
+    // group in that case and keep real labels for plain selects/date inputs.
+    const group = inline || control.includes('data-search-submit');
+    const tag = group ? 'div' : 'label';
+    return `<${tag} class="filter-field${inline ? ' filter-field--inline' : ''}"${group ? ` role="group" aria-label="${esc(label)}"` : ''}${attrs ? ` ${attrs}` : ''}>
       <span class="filter-field__label">${esc(label)}</span>
       ${control}
     </${tag}>`;
@@ -97,9 +102,36 @@ export function filterField(label, control, { attrs = '', inline = false } = {})
 
 /** Search input with a leading magnifier, ready to be wrapped in `filterField`. */
 export function searchBox({ value = '', placeholder = '', attrs = '' } = {}) {
-    return `<span class="search-box">${icon('search', 14)}<input class="input" value="${esc(value)}" placeholder="${esc(
-        placeholder
-    )}" ${attrs} /></span>`;
+    const searchLabel = t('common.search');
+    return `<span class="search-box">
+      <input class="input" value="${esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder || searchLabel)}" ${attrs} />
+      <button type="button" class="search-box__submit" data-search-submit aria-label="${esc(searchLabel)}" title="${esc(searchLabel)}">${icon('search', 14)}</button>
+    </span>`;
+}
+
+/**
+ * Run a search only when the magnifier button is clicked or Enter is pressed.
+ * Typing alone never touches the list, which keeps large worksheets responsive
+ * and gives every search box the same explicit submit behaviour.
+ */
+export function bindSearch(root, onSubmit) {
+    root.querySelectorAll('[data-search-submit]').forEach((button) => {
+        if (button.dataset.searchReady) return;
+        button.dataset.searchReady = '1';
+        const box = button.closest('.search-box');
+        const input = box && box.querySelector('input');
+        if (!input) return;
+        const submit = () => onSubmit(input, box);
+        button.addEventListener('click', (event) => {
+            event.preventDefault();
+            submit();
+        });
+        input.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' || event.isComposing) return;
+            event.preventDefault();
+            submit();
+        });
+    });
 }
 
 /* ------------------------------------------------------- multi-select menus */
@@ -389,6 +421,32 @@ export function spinner(label) {
     return `<div class="loading"><span class="spinner"></span><span>${esc(label || t('common.loading'))}</span></div>`;
 }
 
+/**
+ * Show or hide a translucent busy overlay on a positioned container such as a
+ * card or modal. Slow searches, uploads and saves use this instead of silently
+ * freezing the page while the browser waits for a response.
+ */
+export function setBusy(container, busy, label = '') {
+    if (!container) return;
+    let overlay = [...container.children].find((node) => node.classList.contains('busy-overlay'));
+    if (!busy) {
+        if (overlay) overlay.remove();
+        container.removeAttribute('aria-busy');
+        return;
+    }
+    if (!overlay) {
+        overlay = el(`
+      <div class="busy-overlay" role="status" aria-live="polite">
+        <span class="spinner"></span><span data-busy-label></span>
+      </div>
+    `);
+        container.appendChild(overlay);
+    }
+    const text = overlay.querySelector('[data-busy-label]');
+    if (text) text.textContent = label || t('common.processing');
+    container.setAttribute('aria-busy', 'true');
+}
+
 export function emptyState(message, actionHtml = '') {
     return `<div class="empty-state">${icon('file', 26)}<p>${esc(message)}</p>${actionHtml}</div>`;
 }
@@ -486,6 +544,7 @@ export function statsText(stats) {
     push('rows_deleted', stats.rows_deleted);
     push('sheets_added', stats.sheets_added);
     push('sheets_deleted', stats.sheets_deleted);
+    push('columns_changed', stats.columns_changed);
     if (!parts.length && stats.sheets_renamed) parts.push(t('stats.sheets_renamed'));
     return parts.join(' · ');
 }
@@ -500,6 +559,14 @@ export function sourceLabel(source) {
     const key = `source.${source}`;
     const translated = t(key);
     return translated === key ? source : translated;
+}
+
+/** Localized label for one of the three fixed roles. */
+export function roleLabel(name) {
+    if (!name) return t('users.noRole');
+    const key = `role.${name}`;
+    const translated = t(key);
+    return translated === key ? name : translated;
 }
 
 export function sourceKind(source) {
@@ -596,6 +663,12 @@ function changeLabel(change) {
             return { ref: '', before: `− ${sheet}`, after: '' };
         case 'sheet_renamed':
             return { ref: '', before: change.before, after: change.after };
+        case 'columns_changed':
+            return {
+                ref: '',
+                before: '',
+                after: `${t('stats.columns_changed', { n: 1 })}: ${change.before} → ${change.after}`,
+            };
         case 'truncated':
             return { ref: '', before: '', after: t('log.truncated') };
         default:
@@ -663,6 +736,9 @@ export function logDetailBody(log) {
             if (change.type === 'sheet_deleted') return `<tr><td colspan="5">− ${esc(change.sheet)}</td></tr>`;
             if (change.type === 'sheet_renamed') {
                 return `<tr><td>${esc(change.sheet)}</td><td colspan="4">${esc(change.before)} → ${esc(change.after)}</td></tr>`;
+            }
+            if (change.type === 'columns_changed') {
+                return `<tr><td>${esc(t('project.column'))}</td><td colspan="4">${esc(change.before)} → ${esc(change.after)}</td></tr>`;
             }
             if (change.type === 'truncated') {
                 return `<tr><td colspan="5" class="cell-muted">${esc(t('log.truncated'))}</td></tr>`;

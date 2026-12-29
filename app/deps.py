@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import models, permissions
 from .database import get_db
-from .security import decode_access_token
+from .security import decode_access_token, verify_password_fingerprint
 
 bearer_scheme = HTTPBearer(auto_error=False, description="JWT access token")
 
@@ -48,6 +48,8 @@ def get_current_user(
     user = db.get(models.User, user_id)
     if user is None:
         raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.not_authenticated")
+    if not verify_password_fingerprint(user.password_hash, payload.get("pwd")):
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.invalid_token")
     if not user.is_active:
         raise api_error(status.HTTP_403_FORBIDDEN, "auth.account_disabled")
     return user

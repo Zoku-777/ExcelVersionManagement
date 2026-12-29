@@ -6,7 +6,7 @@ ES Module 单页应用（HTML + CSS + JavaScript），开箱即用，可直接�
 容器版主要面向 **Ubuntu 22.04**，部署步骤见 [容器部署指南](docs/DEPLOYMENT.md)。
 
 - 中英双语界面，可随时切换
-- 用户 / 角色 / 权限三级权限模型，内置初始 `Admin` 账号（用户名固定，仅密码可重置）
+- 固定三级角色（管理员 / 编辑者 / 只读用户），内置初始 `Admin` 账号（用户名固定，仅密码可重置）
 - 每个项目保存完整版本历史，可下载或一键回滚任意历史版本
 - 支持**网页端逐格编辑** Excel 数据，也支持**重新上传**整份文件
 - 每次变更都有审计日志（谁、何时、以何种方式、改了什么）
@@ -44,17 +44,19 @@ ES Module 单页应用（HTML + CSS + JavaScript），开箱即用，可直接�
 
 | #    | 需求                                         | 实现                                                                                                                                                                         |
 | ---- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | **用户管理**（含初始 admin）                 | `users` 表 + `/api/users`；首次启动自动创建 `Admin` 用户与 `manager/editor/viewer` 三个角色（`app/seed.py`）。新建用户默认 `manager` 且默认启用，启用 / 停用在列表里一键切换 |
-| 2    | **用户权限管理**                             | `roles` 表以 JSON 数组保存 8 个权限码（能力 + 范围，含蕴含闭包），`manager` 为唯一的系统角色（不可改名 / 不可删除 / 恒为全部 8 项权限）；用户可绑定任意自定义角色            |
+| 1    | **用户管理**（含初始 admin）                 | `users` 表 + `/api/users`；首次启动自动创建 `Admin` 用户与三个固定角色（`app/seed.py`）。新建用户默认只读用户且默认启用，启用 / 停用在列表里一键切换 |
+| 2    | **固定三级权限**                             | `manager`（管理员）、`editor`（编辑者）、`viewer`（只读用户）三个内置角色；全部项目对三种角色按固定规则开放，不再提供自定义角色编辑 |
 | 3    | **创建 Excel 版本管理项目**                  | `POST /api/projects`，支持负责人、描述、归档状态；创建即写入一条 `project_created` 日志                                                                                      |
-| 4    | **上传初始 Excel 文件**                      | `POST /api/projects/{id}/upload`（`.xlsx` / `.xlsm`，默认上限 50 MB）。解析后写入 `sheets.rows_json`，并把原文件**原样**保存为 `v0001` 快照                                  |
+| 4    | **上传初始 Excel 文件**                      | `POST /api/projects/{id}/upload`（`.xlsx` / `.xlsm`，默认上限 50 MB）。解析单元格值写入 `sheets.rows_json`，并基于单元格值生成 `v0001` 快照                                  |
 | 5    | **记录用户对 Excel 的修改**                  | 网页编辑（`PUT .../sheets/{sid}`）与重新上传（`POST .../upload`）都会：计算单元格级 diff → 生成 `change_logs` 记录 → 写入 `vNNNN.xlsx` 不可变快照 → 递增版本号               |
 | 页 1 | **中英切换**                                 | `app/static/js/i18n.js` 内的扁平词典（zh / en），`localStorage['evm.lang']` 持久化，切换后即时重绘当前视图                                                                   |
 | 页 2 | **用户管理 / 项目管理两大板块**              | 侧边栏按权限动态显隐；后端每个接口独立校验权限，前端隐藏仅为体验优化                                                                                                         |
-| 页 3 | **项目日志独立页面**（最多 10 条，超出省略） | `#/logs` 调用 `GET /api/activity`，支持项目 / 关键词 / 提交备注 / 日期区间筛选与重置；每条最多展示 5 处修改，超出显示「另有 N 条省略」，点「查看详情」可看完整明细           |
+| 页 3 | **项目日志独立页面**（最多 10 条，超出省略） | `#/logs` 调用 `GET /api/activity`，支持项目 / 修改人 / 关键词 / 提交备注 / 日期区间筛选与重置；每条最多展示 5 处修改，超出显示「另有 N 条省略」，点「查看详情」可看完整明细        |
 | 页 4 | **网页端查看与修改 Excel 数据**              | 项目详情内多工作表网格编辑器，支持增删行、逐格编辑，保存时按列类型自动还原（`"20.5"` → `20.5`），日期/时间以标记形式保真                                                     |
 | 页 5 | **导入导出**                                 | 任意页面可导出当前项目（`GET /api/projects/{id}/export`）或下载历史快照（`GET .../versions/{vid}/download`），全部由后端实时生成 xlsx                                        |
 | 部署 | **Docker 容器运行**                          | 提供的 `Dockerfile` + `compose.yaml` 多阶段构建、非 root 运行、数据卷和健康检查；附带 Ubuntu 22.04 安装、部署、备份恢复脚本与 Nginx 模板                                          |
+
+> **导入口径：** 本项目版本化管理的是**单元格值**。上传或导入时不会保留 Excel 公式、样式、合并单元格、图表、图片和宏；`.xlsm` 可以导入其单元格值，但下载结果不包含宏。
 
 其它内置能力：
 
@@ -197,43 +199,23 @@ docker compose up -d --build
 
 ## 权限模型
 
-权限被拆成 **能力** 与 **范围** 两个维度：能力（`project.view` / `project.edit` / `project.delete`）作用于**自己拥有的项目**，范围（`*_all`）把同一能力扩展到**所有人的项目**。共 8 个权限码，分三组（`app/permissions.py` 的 `PERMISSION_CATALOGUE`，前端据此渲染矩阵）：
+面向个人与小团队，系统只提供三个固定角色。全部项目对三种角色可见，不再区分“自己的项目 / 所有人的项目”：
 
-| 分组     | 权限码               | 含义                   | 自动包含                             |
-| -------- | -------------------- | ---------------------- | ------------------------------------ |
-| 用户     | `user.view`          | 查看用户与角色         | —                                    |
-| 用户     | `user.edit`          | 管理用户与角色         | `user.view`                          |
-| 项目     | `project.view`       | 查看自己拥有的项目     | —                                    |
-| 项目     | `project.edit`       | 创建与修改自己的项目   | `project.view`                       |
-| 项目     | `project.delete`     | 删除自己的项目         | `project.view`                       |
-| 项目范围 | `project.view_all`   | 查看任何人拥有的项目   | `project.view`                       |
-| 项目范围 | `project.edit_all`   | 创建与修改所有人的项目 | `project.edit`, `project.view_all`   |
-| 项目范围 | `project.delete_all` | 删除所有人的项目       | `project.delete`, `project.view_all` |
+| 角色 | 名称 | 用户管理 | 项目权限 |
+| ---- | ---- | -------- | -------- |
+| `manager` | 管理员 | 可管理用户、分配角色 | 查看、创建、编辑、删除全部项目 |
+| `editor` | 编辑者 | 不可访问用户管理 | 查看、创建、编辑、删除全部项目 |
+| `viewer` | 只读用户 | 不可访问用户管理 | 查看、导出、下载全部项目，不能修改数据 |
 
-两条蕴含规则让「不自洽」的角色无法被保存：**写权限必然带来读权限**（`edit` / `delete` ⇒ `view`），**范围权限必然带来对应的能力**（`*_all` ⇒ 同名能力 + `view_all`）。`app/permissions.py` 的 `expand_permissions()` 会在**写入与读出角色时都求一次传递闭包**，所以目录里列出的 `implies` 同时也是接口真正执行的规则，前端角色编辑器直接读取同一份规则来联动勾选框。
-
-注意 `project.delete` **不**蕴含 `project.edit`：删除和修改是两种不同的授权，这样才能表达出「可以删帖但不能改帖」的角色（例如只持有 `project.view_all` + `project.delete_all` 的审核员）。
-
-首次启动写入的角色：
-
-| 角色      | 系统角色 | 权限                                                             |
-| --------- | -------- | ---------------------------------------------------------------- |
-| `manager` | ✅        | 全部 8 项（只读锁定：不可改名 / 不可改权限 / 不可删除）          |
-| `editor`  | —        | `project.view`, `project.edit`, `project.delete`（仅自己的项目） |
-| `viewer`  | —        | `project.view`                                                   |
-
-角色与用户规则：
-
-- **不存在单独的 `admin` 角色**：早期版本里它与 `manager` 权限完全相同，因此已合并进 `manager`——「管理员」与「经理」的区别只在于内置账号的名字。
-- `manager` 是唯一的**系统角色**，恒等于全部 8 项权限，启动时由 `app/seed.py` 强制回写，因此权限永远不会漂移，同时不可改名 / 不可删除；内置 `Admin` 账号就持有该角色。
-- 若旧库中仍存在 `admin` 角色，启动时会把所有属于它的账号改挂到 `manager` 并删除该角色（手工创建的同名非系统角色不受影响）。
-- **升级旧库时只会补足、不会削减权限**：`app/seed.py` 的 `_upgrade_builtin_roles()` 仅当内置角色仍是「上一个版本原样写入的那一组权限」时才把它升级到当前定义（例如给 `editor` 补上 `project.delete`）；一旦管理员手工调整过该角色，升级就会跳过它。
-- **新建用户默认分配 `manager` 角色**（`permissions.DEFAULT_USER_ROLE`），不存在「未分配角色」的用户；内置账号只在库中缺失时才会被重建。
-- **启用 / 停用在用户列表里用一个按钮切换**（`PATCH /api/users/{id}` 的 `is_active`），编辑弹窗不再包含状态字段；系统账号与当前登录账号自身不可停用。
-- **用户名一旦创建即不可修改**（修改会被拒绝为 `400 user.username_locked`），以保证审计日志与归属关系稳定。
-- 角色权限以**排序去重后的 JSON 数组**保存，比较时无需关心顺序。
-- 项目可见性：拥有 `project.view_all` 可看所有人的项目，否则仅能看到自己拥有的项目。
-- **不可见、不可编辑与不可删除的项目一律返回 `404 project.not_found`**（而非 403），避免通过状态码泄露项目是否存在；列表 / 详情接口同时返回 `can_edit`、`can_delete` 与 `can_write`，前端据此决定是否显示上传、删除与单元格编辑。
+- 新建用户默认分配 `viewer`（只读用户）。
+- **角色管理页面已移除**：三个角色都由 `app/permissions.py` 定义，启动时由 `app/seed.py` 强制回写，不能在界面修改权限或删除。
+- `POST /api/roles` 固定返回 `400 role.fixed_roles_only`；修改或删除三个固定角色返回 `400 role.system_locked`。
+- 旧版本留下的自定义角色会在启动时迁移：具有用户管理权限的用户归入 `manager`，具有项目写权限的用户归入 `editor`，其余归入 `viewer`，随后删除自定义角色；旧库中没有角色的账号也会归入 `viewer`。
+- > **升级提示**：本次启动迁移会删除自定义角色，并把三个内置角色的权限重置为固定值，现有账号的可见 / 可编辑范围可能随之改变（原来的 `editor` / `viewer` 将获得全部项目的访问权）。升级前请备份 `data/` 目录并复核账号角色。
+- 系统内部仍使用“能力 + 范围”权限码并自动推导隐含权限，但普通用户只通过三个固定角色接触权限，无需理解权限码组合。
+- **无权限或越权访问项目仍统一返回 `404 project.not_found`**（而非 403）；列表 / 详情仍返回 `can_edit`、`can_delete` 与 `can_write`。
+- **启用 / 停用在用户列表里用一个按钮切换**（`PATCH /api/users/{id}` 的 `is_active`）；系统账号与当前登录账号自身不可停用。
+- **用户名一旦创建即不可修改**（`400 user.username_locked`），以保证审计日志与归属关系稳定。
 
 项目状态（`projects.status`）：
 
@@ -241,8 +223,7 @@ docker compose up -d --build
 - **`archived` 是真正的只读锁**：上传覆盖、导入工作表、新增 / 重命名 / 删除工作表、保存单元格、回滚版本这些会生成新版本或改动数据的接口一律返回 `409 project.archived`；前端相应地隐藏或禁用这些按钮。
 - 归档**不是权限变更**：项目仍可查看、导出与下载历史版本，仍可重命名、删除、以及把状态改回 `active` 来继续编辑。
 - `GET /api/projects` 支持 `status=active|archived` 筛选，列表页顶部有「按状态筛选」下拉框，并单独展示一列状态徽标。
-- 删除仍被用户使用的角色返回 `409 role.in_use`；删除仍拥有项目的用户返回 `409 user.has_projects`。
-- 传入目录之外的权限码返回 `400 role.unknown_permission`（不会静默丢弃）。
+- 删除仍拥有项目的用户返回 `409 user.has_projects`。
 
 ---
 
@@ -257,7 +238,7 @@ docker compose up -d --build
 | ---- | --------------------------- | ------------------ |
 | POST | `/api/auth/login`           | 用户名密码换取 JWT |
 | GET  | `/api/auth/me`              | 当前用户与权限     |
-| POST | `/api/auth/change-password` | 修改自己的密码     |
+| POST | `/api/auth/change-password` | 修改自己的密码，返回新的访问令牌并立即使旧令牌失效 |
 
 > 登录时**用户名不区分大小写**（`Admin` / `admin` 均可登录内置管理员账号）。
 
@@ -265,7 +246,7 @@ docker compose up -d --build
 
 | 方法                 | 路径                       | 说明                                                                                                             |
 | -------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| GET / POST           | `/api/users`               | 列表（`page`/`size`/`q`/`role_id`/`is_active`）/ 新建（`role_id` 省略时默认 `manager`，`is_active` 默认 `true`） |
+| GET / POST           | `/api/users`               | 列表（`page`/`size`/`q`/`role_id`/`is_active`）/ 新建（`role_id` 省略时默认 `viewer`，`is_active` 默认 `true`） |
 | GET                  | `/api/users/options`       | 精简的用户下拉选项（仅需 `project.view`）                                                                        |
 | GET / PATCH / DELETE | `/api/users/{id}`          | 详情 / 更新（改 `is_active` 即列表中的启用 / 停用按钮）/ 删除；改用户名返回 `400 user.username_locked`           |
 | POST                 | `/api/users/{id}/password` | 管理员重置密码（系统账号仅支持此操作）                                                                           |
@@ -276,9 +257,9 @@ docker compose up -d --build
 | 方法           | 路径               | 说明                                               |
 | -------------- | ------------------ | -------------------------------------------------- |
 | GET            | `/api/permissions` | 权限目录（含分组、说明与蕴含规则）                 |
-| GET            | `/api/roles`       | 角色列表（含 `user_count`），任意已登录用户可读    |
-| POST           | `/api/roles`       | 新建角色（需 `user.edit`，权限码会先求闭包再入库） |
-| PATCH / DELETE | `/api/roles/{id}`  | 更新 / 删除（系统角色与在用角色受限）              |
+| GET            | `/api/roles`       | 三个固定角色列表（含 `user_count`），任意已登录用户可读 |
+| POST           | `/api/roles`       | 已关闭，固定返回 `400 role.fixed_roles_only`                |
+| PATCH / DELETE | `/api/roles/{id}`  | 固定角色不可修改或删除，返回 `400 role.system_locked`；旧自定义角色同样已禁用（`400 role.fixed_roles_only`） |
 
 ### 项目、工作表与版本
 
@@ -288,7 +269,7 @@ docker compose up -d --build
 | GET                  | `/api/projects/options`                      | 精简的项目下拉选项 `[{"id", "name"}]`（需 `project.view`）                                                                           |
 | POST                 | `/api/projects`                              | 新建项目                                                                                                                             |
 | GET / PATCH / DELETE | `/api/projects/{id}`                         | 详情（含 `can_edit`/`can_delete`）/ 更新元数据与归档（需 `project.edit`[`_all`]）/ 删除（需 `project.delete`[`_all`]，连带删除快照） |
-| GET                  | `/api/activity`                              | 日志总览（`limit` 默认 5、最大 50；`project_id`、`q`、`comment`、`date_from`、`date_to` 均可选；`q` 同时匹配明细与备注）             |
+| GET                  | `/api/activity`                              | 日志总览（`limit` 默认 5、最大 50；`project_id`、`user_id`、`q`、`comment`、`date_from`、`date_to`、`tz_offset_minutes` 均可选；返回当前范围的候选修改人 `user_options`） |
 | GET                  | `/api/projects/{id}/logs`                    | 该项目分页日志（同样支持 `q` 与 `comment`）                                                                                          |
 | POST                 | `/api/projects/{id}/upload`                  | 上传初始文件（`replace=false`）或替换内容（`replace=true`）                                                                          |
 | GET                  | `/api/projects/{id}/export`                  | 导出当前内容为 xlsx                                                                                                                  |
@@ -297,7 +278,7 @@ docker compose up -d --build
 | POST                 | `/api/projects/{id}/versions/{vid}/restore`  | 回滚到指定版本                                                                                                                       |
 | GET / POST           | `/api/projects/{id}/sheets`                  | 工作表列表 / 新建（新建时种子行为 `[["Column 1"]]`）                                                                                 |
 | GET                  | `/api/projects/{id}/sheets/{sid}`            | 读取单元格数据（支持 `offset`/`limit`）                                                                                              |
-| PUT                  | `/api/projects/{id}/sheets/{sid}`            | 保存整表内容；内容未变化时返回 `{"ok": true, "changed": false}` 且不产生新版本                                                       |
+| PUT                  | `/api/projects/{id}/sheets/{sid}`            | 保存整表内容并支持 `base_revision` 乐观锁；内容未变化时返回 `{"ok": true, "changed": false}` 且不产生新版本                         |
 | PATCH / DELETE       | `/api/projects/{id}/sheets/{sid}`            | 重命名 / 删除（最后一个工作表不可删除，返回 `400 sheet.last_sheet`）                                                                 |
 | GET                  | `/api/health`                                | 公开健康检查                                                                                                                         |
 | GET                  | `/api/meta`                                  | 版本、语种与权限目录等元信息                                                                                                         |
@@ -319,9 +300,8 @@ docker compose up -d --build
 | ----------------- | -------- | -------------- | ---------------------------------------------------------------------------------- |
 | `#/projects`      | 项目管理 | `project.view` | 只保留筛选条件（项目名称 / 所有者）+ 项目表格，可导入导出                          |
 | `#/projects/{id}` | 项目详情 | `project.view` | 概览 / 数据编辑 / 版本历史 / 变更日志 四个标签页                                   |
-| `#/logs`          | 项目日志 | `project.view` | 独立的日志总览页：项目、修改内容、提交备注、修改日期区间筛选 + 重置按钮            |
-| `#/users`         | 用户管理 | `user.view`    | 关键词 / 角色 / 状态筛选；列表内一键启用 / 停用（新建用户默认 `manager` + 已启用） |
-| `#/roles`         | 角色权限 | `user.view`    | 角色列表与权限勾选（系统角色的删除与编辑入口禁用）                                 |
+| `#/logs`          | 项目日志 | `project.view` | 独立的日志总览页：项目、修改人、修改内容、提交备注、修改日期区间筛选 + 重置按钮    |
+| `#/users`         | 用户管理 | `user.view`    | 关键词 / 角色 / 状态筛选；列表内一键启用 / 停用（新建用户默认 `viewer` + 已启用） |
 | `#/profile`       | 个人设置 | 登录即可       | 个人信息、权限清单、修改密码                                                       |
 
 界面约定：
@@ -353,7 +333,7 @@ SQLite（WAL 模式）。核心取舍：
 版本号统一显示为 **`v0001` … `v9999`：至少 4 位、左侧补零**，初版即 `v0001`（项目刚建好、还没上传时是 `v0000`）。
 
 - 数据库里存的始终是**整数** `version_no`，补零只发生在展示层与文件名上（`versioning.version_label()`）。
-  这样排序、`(project_id, version_no)` 唯一约束、`current_version_no += 1` 都不需要改，也不用担心字符串排序把 `v10` 排在 `v9` 前面。
+  这样排序、`(project_id, version_no)` 唯一约束和版本号递增都不需要改，也不用担心字符串排序把 `v10` 排在 `v9` 前面。
 - 超过 9999 时标签自然变长（`v10000`），不会回绕。
 - 快照文件名同步为 `vNNNN.xlsx`；改动前写下的 `v00001.xlsx` 依然可以下载，因为每一行的 `file_path` 已记录在 `project_versions` 里，读取只走这一列。
 - API 直接给出拼好的字符串：项目对象带 `current_version_label`，版本对象带 `label`；前端 `versionLabel()` 处理只有数字的场景（如本地拼接的下载文件名）。
@@ -442,7 +422,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests/test_matrix.py -v
 ```
 
-当前状态：**208 passed**。
+测试套件当前共 **217 项用例**。
 
 推送到 `main` 或提交 Pull Request 时，GitHub Actions 会在 `ubuntu-22.04` 上自动
 执行全量测试、构建容器镜像并检查 `/api/health`。
