@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -22,7 +22,7 @@ from ..deps import (
     project_flags,
     require_permission,
 )
-from ..excel_io import ExcelError
+from ..excel_io import ExcelError, ExcelTooManyRowsError
 from ..services import projects as project_service
 from ..services import versioning
 
@@ -132,8 +132,10 @@ def _log_filters(
     *,
     q: str | None = None,
     comment: str | None = None,
+    user_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    tz_offset_minutes: int = 0,
 ) -> list:
     """WHERE clauses shared by the change-log overview query and its count.
 
@@ -141,16 +143,22 @@ def _log_filters(
     keyword matches the modified *content* and the log metadata.  ``comment``
     narrows the search to the author's comment for the version, which is what
     the "comment" filter box on the log page uses.
-    Dates are interpreted as whole UTC days, matching ``created_at``.
+    Dates are interpreted as local calendar days at ``tz_offset_minutes``
+    east of UTC, then converted to the naive UTC values stored in SQLite.
     """
     filters = [models.ChangeLog.project_id.in_(project_ids or [-1])]
+    if user_id is not None:
+        filters.append(models.ChangeLog.user_id == user_id)
+    offset = timedelta(minutes=tz_offset_minutes)
     if date_from is not None:
         filters.append(
-            models.ChangeLog.created_at >= datetime.combine(date_from, time.min)
+            models.ChangeLog.created_at
+            >= datetime.combine(date_from, time.min) - offset
         )
     if date_to is not None:
         filters.append(
-            models.ChangeLog.created_at <= datetime.combine(date_to, time.max)
+            models.ChangeLog.created_at
+            <= datetime.combine(date_to, time.max) - offset
         )
     keyword = (q or "").strip()
     if keyword:
@@ -310,14 +318,36 @@ def delete_project(
 # ---------------------------------------------------------------------------
 # Activity overview
 # ---------------------------------------------------------------------------
+def _activity_user_options(db: Session, project_id: int | None) -> list[dict]:
+    """Known users for the log filter, narrowed to actual editors for one project."""
+    query = db.query(
+        models.User.id, models.User.username, models.User.display_name
+    )
+    if project_id is not None:
+        query = (
+            query.join(
+                models.ChangeLog, models.ChangeLog.user_id == models.User.id
+            )
+            .filter(models.ChangeLog.project_id == project_id)
+            .distinct()
+        )
+    rows = query.order_by(models.User.username.asc(), models.User.id.asc()).all()
+    return [
+        {"id": user_id, "username": username, "display_name": display_name}
+        for user_id, username, display_name in rows
+    ]
+
+
 @router.get("/activity")
 def activity(
     limit: int = Query(5, ge=1, le=50),
     project_id: int | None = Query(None),
     q: str | None = Query(None, max_length=200),
     comment: str | None = Query(None, max_length=200),
+    user_id: int | None = Query(None),
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
+    tz_offset_minutes: int = Query(0, ge=-840, le=840),
     user: models.User = Depends(require_permission(permissions.PROJECT_VIEW)),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -333,7 +363,13 @@ def activity(
         ]
 
     filters = _log_filters(
-        ids, q=q, comment=comment, date_from=date_from, date_to=date_to
+        ids,
+        q=q,
+        comment=comment,
+        user_id=user_id,
+        date_from=date_from,
+        date_to=date_to,
+        tz_offset_minutes=tz_offset_minutes,
     )
     total = db.query(func.count(models.ChangeLog.id)).filter(*filters).scalar() or 0
     logs = (
@@ -354,7 +390,12 @@ def activity(
         data = project_service.log_to_dict(log)
         data["project_name"] = project_names.get(log.project_id)
         items.append(data)
-    return {"total": total, "limit": limit, "items": items}
+    return {
+        "total": total,
+        "limit": limit,
+        "items": items,
+        "user_options": _activity_user_options(db, project_id),
+    }
 
 
 @router.get("/projects/{project_id}/logs")
@@ -410,6 +451,14 @@ async def upload_workbook(
             created = False
         else:
             raise api_error(409, "project.already_initialised")
+    except ExcelTooManyRowsError as exc:
+        db.rollback()
+        raise api_error(
+            413,
+            "sheet.too_many_rows",
+            max_rows=exc.max_rows,
+            sheet=exc.sheet_name,
+        ) from exc
     except ExcelError as exc:
         db.rollback()
         raise api_error(400, "file.parse_failed", reason=str(exc)) from exc
@@ -498,6 +547,14 @@ def restore_version(
         new_version, log = project_service.restore_version(
             db, project, version, user, note
         )
+    except ExcelTooManyRowsError as exc:
+        db.rollback()
+        raise api_error(
+            413,
+            "sheet.too_many_rows",
+            max_rows=exc.max_rows,
+            sheet=exc.sheet_name,
+        ) from exc
     except ExcelError as exc:
         db.rollback()
         raise api_error(400, "file.parse_failed", reason=str(exc)) from exc
@@ -533,14 +590,18 @@ def create_sheet(
 ) -> dict:
     project = get_project_for_user(project_id, db, user, action="edit")
     ensure_project_writable(project)
-    sheet = project_service.add_sheet(db, project, user, payload.name)
+    result = project_service.add_sheet(db, project, user, payload.name)
     db.commit()
+    db.refresh(project)
+    db.refresh(result.sheet)
     return {
-        "id": sheet.id,
-        "name": sheet.name,
-        "position": sheet.position,
-        "row_count": sheet.row_count,
-        "col_count": sheet.col_count,
+        "id": result.sheet.id,
+        "name": result.sheet.name,
+        "position": result.sheet.position,
+        "row_count": result.sheet.row_count,
+        "col_count": result.sheet.col_count,
+        "version": project_service.version_to_dict(result.version),
+        "log": project_service.log_to_dict(result.log),
     }
 
 
@@ -567,6 +628,7 @@ def get_sheet(
         "col_count": sheet.col_count,
         "offset": offset if limit is not None else 0,
         "rows": rows,
+        "revision": versioning.sheet_revision(sheet),
         "can_edit": can_edit_project(user, project),
         "can_write": project_flags(user, project)["can_write"],
     }
@@ -587,6 +649,7 @@ def save_sheet(
         raise api_error(413, "sheet.too_many_rows", max_rows=config.MAX_SHEET_ROWS)
 
     ensure_project_writable(project)
+    project_service.claim_sheet_revision(db, sheet, payload.base_revision)
     result = project_service.save_sheet_rows(
         db, project, sheet, payload.rows, user, payload.note
     )
@@ -697,6 +760,14 @@ async def import_sheet(
             result = project_service.import_sheet_replacement(
                 db, project, sheet, user, filename, data, note=note
             )
+    except ExcelTooManyRowsError as exc:
+        db.rollback()
+        raise api_error(
+            413,
+            "sheet.too_many_rows",
+            max_rows=exc.max_rows,
+            sheet=exc.sheet_name,
+        ) from exc
     except ExcelError as exc:
         db.rollback()
         raise api_error(400, "file.parse_failed", reason=str(exc)) from exc

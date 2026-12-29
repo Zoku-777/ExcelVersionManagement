@@ -60,10 +60,27 @@ def verify_password(password: str, stored: str) -> bool:
 # ---------------------------------------------------------------------------
 # Tokens
 # ---------------------------------------------------------------------------
+def password_fingerprint(password_hash: str) -> str:
+    """Derive a token claim that changes whenever the password hash changes."""
+    return hmac.new(
+        config.SECRET_KEY.encode("utf-8"),
+        password_hash.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_password_fingerprint(password_hash: str, fingerprint: object) -> bool:
+    if not isinstance(fingerprint, str):
+        return False
+    return hmac.compare_digest(password_fingerprint(password_hash), fingerprint)
+
+
 def create_access_token(
     subject: str | int,
     extra: dict[str, Any] | None = None,
     expires_minutes: int | None = None,
+    *,
+    password_hash: str | None = None,
 ) -> tuple[str, int]:
     """Return ``(token, expires_in_seconds)``."""
     minutes = expires_minutes or config.ACCESS_TOKEN_EXPIRE_MINUTES
@@ -76,6 +93,8 @@ def create_access_token(
     }
     if extra:
         payload.update(extra)
+    if password_hash is not None:
+        payload["pwd"] = password_fingerprint(password_hash)
     token = jwt.encode(payload, config.SECRET_KEY, algorithm=_ALGORITHM)
     return token, int((expire - now).total_seconds())
 

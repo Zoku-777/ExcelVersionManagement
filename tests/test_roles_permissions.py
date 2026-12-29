@@ -1,4 +1,4 @@
-"""Role CRUD and the permission guards built on top of it."""
+"""Fixed role model, legacy-role migration and permission guards."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ def test_default_roles_are_seeded(client, auth):
     assert "admin" not in names
     manager = next(r for r in roles if r["name"] == "manager")
     assert manager["is_system"] is True
+    assert all(role["is_system"] is True for role in roles)
     assert len(manager["permissions"]) == 8
     assert manager["permissions"] == sorted(manager["permissions"])
     # The built-in account is the only user and it holds that role.
@@ -55,18 +56,14 @@ def test_legacy_admin_role_is_merged_into_manager():
 
 
 def test_manager_can_manage_users_and_roles(client, auth):
-    """``manager`` is not a read-only role — it administers users and roles."""
+    """``manager`` is not a read-only role — it administers users."""
     manager_role = role_id_by_name(client, auth, "manager")
     create_user(client, auth, username="mgr01", role_id=manager_role)
     headers = _bearer(client, "mgr01")
 
-    created_role = create_role(client, headers, "team-lead", ["project.view"])
-    assert created_role["name"] == "team-lead"
-
-    created_user = create_user(
-        client, headers, username="mgr-made-01", role_id=created_role["id"]
-    )
-    assert created_user["role_name"] == "team-lead"
+    created_user = create_user(client, headers, username="mgr-made-01")
+    # Omitted role_id falls back to the read-only viewer role.
+    assert created_user["role_name"] == "viewer"
     assert client.get("/api/users", headers=headers).status_code == 200
     assert client.get("/api/roles", headers=headers).status_code == 200
 
@@ -99,7 +96,7 @@ def test_permission_catalogue_endpoint(client, auth):
 
 
 def test_catalogue_publishes_the_implication_rules(client, auth):
-    """The browser role editor renders from the same rules the API enforces."""
+    """The catalogue served to the UI is the same table the API enforces."""
     entries = {
         entry["code"]: entry
         for entry in client.get("/api/permissions", headers=auth).json()
@@ -120,7 +117,8 @@ def test_catalogue_publishes_the_implication_rules(client, auth):
     assert entries["project.view"]["implies"] == []
 
 
-def test_create_role_stores_sorted_unique_permissions(client, auth):
+def test_custom_role_permissions_are_sorted_and_unique(client, auth):
+    """Legacy-style rows written by older releases stay coherent on read."""
     role = create_role(
         client,
         auth,
@@ -131,26 +129,17 @@ def test_create_role_stores_sorted_unique_permissions(client, auth):
     assert role["is_system"] is False
 
 
-def test_create_role_rejects_unknown_permission(client, auth):
+def test_custom_role_creation_is_disabled(client, auth):
     response = client.post(
         "/api/roles",
         headers=auth,
-        json={"name": "bogus", "permissions": ["not.a.permission"]},
+        json={"name": "auditor", "permissions": ["project.view"]},
     )
     assert response.status_code == 400
-    detail = response.json()["detail"]
-    assert detail["code"] == "role.unknown_permission"
-    assert detail["params"]["codes"] == "not.a.permission"
+    assert response.json()["detail"]["code"] == "role.fixed_roles_only"
 
 
-def test_create_role_rejects_duplicate_name(client, auth):
-    create_role(client, auth, "auditor", [])
-    clash = client.post("/api/roles", headers=auth, json={"name": "Auditor"})
-    assert clash.status_code == 409
-    assert clash.json()["detail"]["code"] == "role.name_taken"
-
-
-def test_update_role_permissions(client, auth):
+def test_custom_role_editing_is_disabled(client, auth):
     role = create_role(client, auth, "temp", ["project.view"])
     response = client.patch(
         f"/api/roles/{role['id']}",
@@ -160,11 +149,8 @@ def test_update_role_permissions(client, auth):
             "description": "updated",
         },
     )
-    assert response.status_code == 200
-    body = response.json()
-    # Permission codes are stored in a stable, sorted and deduplicated order.
-    assert body["permissions"] == ["project.edit", "project.view"]
-    assert body["description"] == "updated"
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "role.fixed_roles_only"
 
 
 def test_permissions_are_deduplicated(client, auth):
@@ -175,7 +161,7 @@ def test_permissions_are_deduplicated(client, auth):
 
 
 def test_system_role_cannot_be_renamed_or_deleted(client, auth):
-    """The single system role (``manager``) is fully locked."""
+    """The built-in ``manager`` role is fully locked."""
     role_id = role_id_by_name(client, auth, "manager")
 
     rename = client.patch(f"/api/roles/{role_id}", headers=auth, json={"name": "root"})
@@ -200,34 +186,52 @@ def test_system_role_cannot_be_renamed_or_deleted(client, auth):
     assert roles[0]["name"] == "manager"
 
 
-def test_seeded_non_system_roles_are_editable(client, auth):
-    role_id = role_id_by_name(client, auth, "viewer")
-    response = client.patch(
-        f"/api/roles/{role_id}",
-        headers=auth,
-        json={"name": "readonly", "permissions": ["project.view", "project.view_all"]},
-    )
-    assert response.status_code == 200
-    assert response.json()["name"] == "readonly"
-    assert client.delete(f"/api/roles/{role_id}", headers=auth).status_code == 200
+def test_all_three_fixed_roles_are_system_locked(client, auth):
+    for name in ("manager", "editor", "viewer"):
+        role_id = role_id_by_name(client, auth, name)
+        response = client.patch(
+            f"/api/roles/{role_id}",
+            headers=auth,
+            json={"name": f"{name}-renamed", "permissions": []},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "role.system_locked"
+        assert client.delete(f"/api/roles/{role_id}", headers=auth).status_code == 400
 
 
-def test_delete_role_in_use_is_refused(client, auth):
+def test_deleting_a_custom_role_is_refused(client, auth):
     role = create_role(client, auth, "auditor", ["project.view"])
     create_user(client, auth, username="audit01", role_id=role["id"])
 
     response = client.delete(f"/api/roles/{role['id']}", headers=auth)
-    assert response.status_code == 409
-    detail = response.json()["detail"]
-    assert detail["code"] == "role.in_use"
-    assert detail["params"]["count"] == 1
-
-
-def test_delete_unused_custom_role(client, auth):
-    role = create_role(client, auth, "auditor", ["project.view"])
-    assert client.delete(f"/api/roles/{role['id']}", headers=auth).status_code == 200
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "role.fixed_roles_only"
     names = {r["name"] for r in client.get("/api/roles", headers=auth).json()}
-    assert "auditor" not in names
+    assert "auditor" in names
+
+
+def test_editor_cannot_change_roles(client, auth):
+    editor_role = role_id_by_name(client, auth, "editor")
+    create_user(client, auth, username="edrole01", role_id=editor_role)
+    headers = _bearer(client, "edrole01")
+
+    # Reading the catalogue is open to every signed-in account...
+    assert client.get("/api/roles", headers=headers).status_code == 200
+    # ...but changing roles is not part of the editor's fixed role.
+    assert (
+        client.post("/api/roles", headers=headers, json={"name": "nope"}).status_code
+        == 403
+    )
+    manager_id = role_id_by_name(client, auth, "manager")
+    assert (
+        client.patch(
+            f"/api/roles/{manager_id}", headers=headers, json={"description": "x"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(f"/api/roles/{manager_id}", headers=headers).status_code == 403
+    )
 
 
 def test_unknown_role_returns_404(client, auth):
@@ -283,14 +287,14 @@ def test_user_without_project_view_cannot_list_projects(client, auth):
 def test_user_without_any_role_has_no_access(client, auth):
     """A legacy row without a role grants nothing at all.
 
-    New accounts always receive a role (``manager`` by default), so the
+    New accounts always receive a role (``viewer`` by default), so the
     role-less state is produced directly in the database.
     """
     from app import models
     from app.database import SessionLocal
 
     created = create_user(client, auth, username="norole01")
-    assert created["role_name"] == "manager"
+    assert created["role_name"] == "viewer"
     with SessionLocal() as db:
         user = db.get(models.User, created["id"])
         user.role_id = None
@@ -301,61 +305,59 @@ def test_user_without_any_role_has_no_access(client, auth):
     assert client.get("/api/users", headers=headers).status_code == 403
 
 
-def test_owner_scoped_visibility(client, auth):
+def test_fixed_roles_see_all_projects_with_expected_write_access(client, auth):
     editor_role = role_id_by_name(client, auth, "editor")
+    viewer_role = role_id_by_name(client, auth, "viewer")
     create_user(client, auth, username="owner01", role_id=editor_role)
     create_user(client, auth, username="other01", role_id=editor_role)
+    create_user(client, auth, username="readonly01", role_id=viewer_role)
     owner_headers = _bearer(client, "owner01")
     other_headers = _bearer(client, "other01")
+    viewer_headers = _bearer(client, "readonly01")
 
     created = client.post(
-        "/api/projects", headers=owner_headers, json={"name": "Private"}
+        "/api/projects", headers=owner_headers, json={"name": "Team project"}
     ).json()
 
-    # A plain editor only sees its own projects.  Both the list and the detail
-    # endpoints hide foreign projects; the detail endpoint answers 404 so that
-    # the existence of a project is never leaked.
-    assert client.get("/api/projects", headers=other_headers).json()["total"] == 0
-    hidden = client.get(f"/api/projects/{created['id']}", headers=other_headers)
-    assert hidden.status_code == 404
-    assert hidden.json()["detail"]["code"] == "project.not_found"
-    assert (
-        client.get(
-            f"/api/projects/{created['id']}/logs", headers=other_headers
-        ).status_code
-        == 404
+    # Editors work across every project, not only the ones they own.
+    listed = client.get("/api/projects", headers=other_headers).json()
+    assert listed["total"] == 1
+    other_view = client.get(
+        f"/api/projects/{created['id']}", headers=other_headers
+    ).json()
+    assert other_view["can_edit"] is True
+    assert other_view["can_delete"] is True
+    renamed = client.patch(
+        f"/api/projects/{created['id']}",
+        headers=other_headers,
+        json={"name": "Renamed by teammate"},
     )
-    assert (
-        client.get(
-            f"/api/projects/{created['id']}/export", headers=other_headers
-        ).status_code
-        == 404
-    )
+    assert renamed.status_code == 200
 
-    # Someone with project.view_all sees everything.
-    role = create_role(client, auth, "supervisor", ["project.view", "project.view_all"])
-    create_user(client, auth, username="sup01", role_id=role["id"])
-    sup_headers = _bearer(client, "sup01")
-
-    assert client.get("/api/projects", headers=sup_headers).json()["total"] == 1
-    visible = client.get(f"/api/projects/{created['id']}", headers=sup_headers)
+    # Viewers see every project but cannot alter it.
+    visible = client.get(f"/api/projects/{created['id']}", headers=viewer_headers)
     assert visible.status_code == 200
-    # ...but viewing is not editing.
     assert visible.json()["can_edit"] is False
+    assert visible.json()["can_delete"] is False
     denied = client.patch(
-        f"/api/projects/{created['id']}", headers=sup_headers, json={"name": "x"}
+        f"/api/projects/{created['id']}", headers=viewer_headers, json={"name": "x"}
     )
-    # Without project.edit the project is not editable at all, which the API
-    # reports as not-found (the same rule that hides foreign projects).
     assert denied.status_code == 404
     assert denied.json()["detail"]["code"] == "project.not_found"
     assert (
-        client.delete(f"/api/projects/{created['id']}", headers=sup_headers).status_code
+        client.delete(
+            f"/api/projects/{created['id']}", headers=viewer_headers
+        ).status_code
         == 404
     )
-    # The owner may edit its own project.
-    mine = client.get(f"/api/projects/{created['id']}", headers=owner_headers)
-    assert mine.json()["can_edit"] is True
+
+    # Another editor may delete the project as well.
+    assert (
+        client.delete(
+            f"/api/projects/{created['id']}", headers=other_headers
+        ).status_code
+        == 200
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -391,15 +393,12 @@ def test_user_management_implies_viewing_users(client, auth):
     assert role["permissions"] == ["user.edit", "user.view"]
 
 
-def test_implications_are_applied_when_a_role_is_updated(client, auth):
-    role = create_role(client, auth, "shrink", ["project.view"])
-    response = client.patch(
-        f"/api/roles/{role['id']}",
-        headers=auth,
-        json={"permissions": ["project.delete_all"]},
-    )
-    assert response.status_code == 200
-    assert response.json()["permissions"] == [
+def test_implications_are_applied_when_a_role_is_written():
+    from app import models
+
+    role = models.Role(name="shrink", description="", is_system=False)
+    role.permissions = ["project.delete_all"]
+    assert role.permissions == [
         "project.delete",
         "project.delete_all",
         "project.view",
@@ -493,21 +492,29 @@ def test_a_moderator_can_delete_any_project_without_editing_it(client, auth):
     )
 
 
-def test_delete_stays_inside_its_own_scope(client, auth):
-    editor_role = role_id_by_name(client, auth, "editor")
-    create_user(client, auth, username="ed02", role_id=editor_role)
-    create_user(client, auth, username="ed03", role_id=editor_role)
-    owner_headers = _bearer(client, "ed02")
-    other_headers = _bearer(client, "ed03")
+def test_custom_roles_are_migrated_to_fixed_roles_on_startup(client, auth):
+    from app import models
+    from app.database import SessionLocal
+    from app.seed import seed_database
 
-    project = create_project(client, owner_headers, "Private")
-    # An editor whose rights stop at its own projects sees not-found, never 403.
-    assert (
-        client.delete(
-            f"/api/projects/{project['id']}", headers=other_headers
-        ).status_code
-        == 404
+    legacy = create_role(
+        client, auth, "legacy-editor", ["project.view", "project.edit"]
     )
+    account = create_user(
+        client, auth, username="legacy01", role_id=legacy["id"]
+    )
+
+    with SessionLocal() as db:
+        seed_database(db)
+        user = db.get(models.User, account["id"])
+        role = db.get(models.Role, user.role_id)
+        assert role.name == "editor"
+        assert (
+            db.query(models.Role)
+            .filter(models.Role.name == "legacy-editor")
+            .first()
+            is None
+        )
 
 
 def test_manager_can_delete_a_project_it_does_not_own(client, auth):
@@ -522,26 +529,29 @@ def test_manager_can_delete_a_project_it_does_not_own(client, auth):
 # ---------------------------------------------------------------------------
 # Seeded roles
 # ---------------------------------------------------------------------------
-def test_builtin_roles_keep_the_own_project_scope(client, auth):
+def test_builtin_roles_use_the_fixed_three_role_matrix(client, auth):
+    from app import permissions
+
     roles = {
         role["name"]: role for role in client.get("/api/roles", headers=auth).json()
     }
-    assert roles["editor"]["permissions"] == [
-        "project.delete",
-        "project.edit",
-        "project.view",
-    ]
-    assert roles["viewer"]["permissions"] == ["project.view"]
-    # Nothing built-in reaches beyond the account's own projects except manager.
-    for name in ("editor", "viewer"):
-        assert not [
-            code for code in roles[name]["permissions"] if code.endswith("_all")
+    assert set(roles) == {"manager", "editor", "viewer"}
+    assert all(role["is_system"] is True for role in roles.values())
+    assert roles["manager"]["permissions"] == permissions.ALL_PERMISSIONS
+    assert roles["editor"]["permissions"] == permissions.expand_permissions(
+        [
+            permissions.PROJECT_VIEW_ALL,
+            permissions.PROJECT_EDIT_ALL,
+            permissions.PROJECT_DELETE_ALL,
         ]
+    )
+    assert roles["viewer"]["permissions"] == permissions.expand_permissions(
+        [permissions.PROJECT_VIEW_ALL]
+    )
 
 
-def test_a_legacy_editor_role_is_upgraded_on_start_up():
-    """Splitting delete out of edit must not quietly strip an existing right."""
-    from app import models
+def test_editor_role_is_reset_to_the_fixed_scope_on_startup():
+    from app import models, permissions
     from app.database import SessionLocal
     from app.seed import seed_database
 
@@ -554,16 +564,17 @@ def test_a_legacy_editor_role_is_upgraded_on_start_up():
 
         seed_database(db)
 
-        assert db.get(models.Role, editor_id).permissions == [
-            "project.delete",
-            "project.edit",
-            "project.view",
-        ]
+        assert db.get(models.Role, editor_id).permissions == permissions.expand_permissions(
+            [
+                permissions.PROJECT_VIEW_ALL,
+                permissions.PROJECT_EDIT_ALL,
+                permissions.PROJECT_DELETE_ALL,
+            ]
+        )
 
 
-def test_a_customised_builtin_role_is_left_alone():
-    """Once an administrator edits a built-in role, it is theirs."""
-    from app import models
+def test_a_customised_builtin_role_is_reset_on_startup():
+    from app import models, permissions
     from app.database import SessionLocal
     from app.seed import seed_database
 
@@ -575,7 +586,8 @@ def test_a_customised_builtin_role_is_left_alone():
 
         seed_database(db)
 
-        assert db.get(models.Role, viewer_id).permissions == [
-            "project.view",
-            "project.view_all",
-        ]
+        viewer = db.get(models.Role, viewer_id)
+        assert viewer.is_system is True
+        assert viewer.permissions == permissions.expand_permissions(
+            [permissions.PROJECT_VIEW_ALL]
+        )

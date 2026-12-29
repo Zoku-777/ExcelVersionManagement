@@ -55,9 +55,9 @@ def test_username_pattern_and_password_length_are_validated(client, auth):
     assert bad_pw.json()["detail"]["params"]["field"] == "password"
 
 
-def test_new_user_defaults_to_manager_role_and_is_active(client, auth):
+def test_new_user_defaults_to_viewer_role_and_is_active(client, auth):
     created = create_user(client, auth, username="fresh01")
-    assert created["role_name"] == "manager"
+    assert created["role_name"] == "viewer"
     assert created["is_active"] is True
     assert created["is_system"] is False
 
@@ -127,6 +127,35 @@ def test_update_user_profile_fields(client, auth):
     assert body["email"] == "renamed@example.com"
 
 
+def test_update_user_can_clear_email_with_null(client, auth):
+    created = create_user(client, auth, username="clear01")
+    set_email = client.patch(
+        f"/api/users/{created['id']}",
+        headers=auth,
+        json={"email": "clear@example.com"},
+    )
+    assert set_email.json()["email"] == "clear@example.com"
+
+    cleared = client.patch(
+        f"/api/users/{created['id']}",
+        headers=auth,
+        json={"email": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["email"] is None
+
+    # Omitting the field must leave a stored email untouched.
+    client.patch(
+        f"/api/users/{created['id']}", headers=auth, json={"email": "keep@example.com"}
+    )
+    untouched = client.patch(
+        f"/api/users/{created['id']}",
+        headers=auth,
+        json={"display_name": "Still stored"},
+    )
+    assert untouched.json()["email"] == "keep@example.com"
+
+
 def test_reset_password(client, auth):
     created = create_user(client, auth, username="reset01")
     response = client.post(
@@ -138,6 +167,24 @@ def test_reset_password(client, auth):
     assert login(client, username="reset01", password="secret123").status_code == 401
     assert (
         login(client, username="reset01", password="reset-pass-123").status_code == 200
+    )
+
+
+def test_admin_password_reset_invalidates_existing_tokens(client, auth):
+    created = create_user(client, auth, username="reset02")
+    token = login(client, username="reset02", password="secret123").json()["access_token"]
+    user_headers = {"Authorization": f"Bearer {token}"}
+
+    reset = client.post(
+        f"/api/users/{created['id']}/password",
+        headers=auth,
+        json={"new_password": "reset-pass-456"},
+    )
+    assert reset.status_code == 200
+    assert client.get("/api/auth/me", headers=user_headers).status_code == 401
+    assert login(client, username="reset02", password="secret123").status_code == 401
+    assert (
+        login(client, username="reset02", password="reset-pass-456").status_code == 200
     )
 
 
@@ -201,7 +248,7 @@ def test_user_search_and_filters(client, auth):
     assert by_name["items"][0]["username"] == "search01"
 
     by_role = client.get(f"/api/users?role_id={role_id}", headers=auth).json()
-    assert by_role["total"] == 1
+    assert by_role["total"] == 2
 
     active = client.get("/api/users?is_active=true", headers=auth).json()
     assert active["total"] == 3

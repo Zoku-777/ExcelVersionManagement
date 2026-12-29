@@ -5,7 +5,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from .. import config, models
@@ -26,6 +28,11 @@ VERSION_LABEL_WIDTH = 4
 def version_label(version_no: int | None) -> str:
     """Return the human-facing label of a version, e.g. ``v0001``."""
     return f"v{int(version_no or 0):0{VERSION_LABEL_WIDTH}d}"
+
+
+def sheet_revision(sheet: models.Sheet) -> str:
+    """Opaque token used by clients to detect concurrent worksheet edits."""
+    return sheet.updated_at.isoformat() if sheet.updated_at else ""
 
 
 # ---------------------------------------------------------------------------
@@ -144,12 +151,29 @@ def record_version(
     """
     payload = sheets if sheets is not None else sheets_payload(db, project)
 
-    project.current_version_no += 1
-    version_no = project.current_version_no
-
     data = build_xlsx(payload)
+    # Allocate the version number atomically in SQLite so two concurrent
+    # requests can never receive the same snapshot filename.
+    version_no = db.execute(
+        update(models.Project)
+        .where(models.Project.id == project.id)
+        .values(
+            current_version_no=models.Project.current_version_no + 1,
+            updated_at=models.utcnow(),
+        )
+        .returning(models.Project.current_version_no)
+        .execution_options(synchronize_session=False)
+    ).scalar_one()
+    project.current_version_no = version_no
+
     target = version_file(project.id, version_no)
-    target.write_bytes(data)
+    tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
     version = models.ProjectVersion(
         project_id=project.id,

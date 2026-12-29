@@ -5,6 +5,7 @@ import {
     actionLabel,
     badge,
     bindMultiSelect,
+    bindSearch,
     btn,
     bytes,
     columnLabel,
@@ -24,6 +25,7 @@ import {
     promptComment,
     searchBox,
     select,
+    setBusy,
     sourceKind,
     sourceLabel,
     spinner,
@@ -34,6 +36,9 @@ import {
 
 const XLSX = ['.xlsx', '.xlsm'];
 const LOG_PAGE_SIZE = 20;
+const VERSION_PAGE_SIZE = 20;
+const DEFAULT_GRID_PAGE_SIZE = 500;
+const GRID_PAGE_SIZES = [100, 500, 1000, 2000];
 /** How many leading rows the "freeze rows" picker offers (sheets can have 10k+). */
 const FREEZE_ROW_LIMIT = 10;
 
@@ -58,15 +63,21 @@ const state = {
     tab: 'overview',
     sheetId: null,
     sheet: null,
+    sheetRevision: null,
     rows: [],
     original: [],
     filter: '',
+    gridSearching: false,
+    gridPage: 1,
+    gridPageSize: DEFAULT_GRID_PAGE_SIZE,
     // Grid view preferences. They only affect what is drawn, never the data, and
     // they are per worksheet: switching sheets starts from the defaults again.
     hiddenCols: new Set(),
     frozenCols: new Set(),
-    freezeRows: 0,
+    freezeRows: 1,
     versions: [],
+    versionsTotal: 0,
+    versionsOffset: 0,
     logs: [],
     logsTotal: 0,
     logsOffset: 0,
@@ -74,6 +85,7 @@ const state = {
     // `logsComment` searches only the comment attached to each version.
     logsQuery: '',
     logsComment: '',
+    logsSearching: false,
     loading: true,
     loadedSheetId: null,
     mount: null,
@@ -84,12 +96,20 @@ export async function render(mount, ctx, params) {
     state.projectId = Number(params[0]);
     state.tab = state.tab || 'overview';
     state.filter = '';
+    state.gridSearching = false;
+    state.gridPage = 1;
+    state.gridPageSize = DEFAULT_GRID_PAGE_SIZE;
     state.rows = [];
     state.original = [];
     state.sheet = null;
+    state.sheetRevision = null;
     state.loadedSheetId = null;
+    state.versions = [];
+    state.versionsTotal = 0;
+    state.versionsOffset = 0;
     state.logsQuery = '';
     state.logsComment = '';
+    state.logsSearching = false;
     state.logsOffset = 0;
     state.mount = mount;
     state.ctx = ctx;
@@ -115,6 +135,8 @@ async function reload(mount, ctx, { keepTab = false } = {}) {
             state.sheetId = project.sheets && project.sheets.length ? project.sheets[0].id : null;
         }
         if (state.tab === 'data' && state.sheetId) await loadSheet(state.sheetId);
+        else if (state.tab === 'logs') await loadLogs(state.logsOffset);
+        else if (state.tab === 'versions') await loadVersions(state.versionsOffset);
         paint(mount, ctx);
     } catch (error) {
         toastError(error);
@@ -131,13 +153,17 @@ async function loadSheet(sheetId) {
     state.rows = (sheet.rows || []).map((row) => row.slice());
     state.original = (sheet.rows || []).map((row) => row.slice());
     state.sheet = sheet;
+    state.sheetRevision = sheet.revision || null;
     state.filter = '';
+    state.gridSearching = false;
+    state.gridPage = 1;
     // Hidden columns and frozen panes belong to the worksheet they were chosen
-    // on, so a different sheet starts from the defaults (all columns, no pins).
+    // on, so a different sheet starts from the defaults: only the header row
+    // is pinned by default, not the first data column.
     if (previous !== sheet.id) {
         state.hiddenCols = new Set();
         state.frozenCols = new Set();
-        state.freezeRows = 0;
+        state.freezeRows = 1;
     }
 }
 
@@ -286,12 +312,32 @@ function dataHtml() {
     <div data-grid></div>
     <div class="pagination" data-pending-bar>
       <span class="pagination__info" data-pending>${esc(t('project.pendingChanges', { n: pendingCount() }))}</span>
-      <div class="pagination__controls">
-        ${state.canWrite
-            ? `${btn(t('project.discard'), { icon: 'close', sm: true, attrs: `data-action="discard" ${pendingCount() ? '' : 'disabled'}` })}
-               ${btn(t('project.saveChanges'), { icon: 'save', kind: 'primary', sm: true, attrs: `data-action="save-sheet" ${pendingCount() ? '' : 'disabled'}` })}`
-            : ''
-        }
+      <div class="pagination__controls grid-pager">
+        <div class="grid-pager__actions">
+          ${state.canWrite
+              ? `${btn(t('project.discard'), { icon: 'close', sm: true, attrs: `data-action="discard" ${pendingCount() ? '' : 'disabled'}` })}
+                 ${btn(t('project.saveChanges'), { icon: 'save', kind: 'primary', sm: true, attrs: `data-action="save-sheet" ${pendingCount() ? '' : 'disabled'}` })}`
+              : ''
+          }
+        </div>
+        <div class="grid-pager__nav">
+          <label class="grid-pager__size">
+            <span>${esc(t('project.rowsPerPage'))}</span>
+            <select class="input grid-page-size" data-grid-page-size aria-label="${esc(t('project.rowsPerPage'))}">
+              ${GRID_PAGE_SIZES.map(
+                  (size) =>
+                      `<option value="${size}" ${size === state.gridPageSize ? 'selected' : ''}>${esc(
+                          t('project.rowsPerPageOption', { n: size })
+                      )}</option>`
+              ).join('')}
+            </select>
+          </label>
+          ${btn(t('common.firstPage'), { icon: 'last-page', sm: true, attrs: 'data-action="grid-first-page" data-flip-icon="1"' })}
+          ${btn(t('common.prev'), { icon: 'back', sm: true, attrs: 'data-action="grid-prev-page"' })}
+          <span class="pagination__page" data-grid-page-info></span>
+          ${btn(t('common.next'), { icon: 'chevron', sm: true, attrs: 'data-action="grid-next-page"' })}
+          ${btn(t('common.lastPage'), { icon: 'last-page', sm: true, attrs: 'data-action="grid-last-page"' })}
+        </div>
       </div>
     </div>
   `;
@@ -437,30 +483,35 @@ function updateHiddenInfo() {
     if (node) node.textContent = state.hiddenCols.size ? t('project.hiddenColumns', { n: state.hiddenCols.size }) : '';
 }
 
-function gridHtml() {
+function gridHtml(indexes, pageInfo) {
     const rows = state.rows;
     const columns = visibleColumns();
     if (!columns.length) return `<div class="grid-shell">${emptyState(t('project.noVisibleColumns'))}</div>`;
     if (!rows.length) return `<div class="grid-shell">${emptyState(t('project.noData'))}</div>`;
-    const filter = state.filter.trim().toLowerCase();
+    const filter = normalizedFilter();
     const canEdit = state.canWrite;
+    const columnCount = columns.length + (canEdit ? 2 : 1);
 
     const letters = columns.map((col) => `<th>${columnLabel(col)}</th>`).join('');
     const headerRow = rows.length
         ? `<tr><th class="grid-corner">${esc(t('project.header'))}</th>${cellsHtml(0, rows[0], columns, true, filter)}${canEdit ? '<th></th>' : ''}</tr>`
         : '';
 
-    const body = rows
-        .slice(1)
-        .map((row, index) => {
-            const rowIndex = index + 1;
-            return `<tr>
+    // Filtering keeps only rows that contain a match. Original row numbers are
+    // preserved for editing, deletion and dirty-state tracking, and each
+    // matching cell keeps its `is-match` highlight.
+    const body = [];
+    for (const rowIndex of indexes.slice(pageInfo.start, pageInfo.end)) {
+        const row = rows[rowIndex];
+        body.push(`<tr>
         <th>${rowIndex}</th>
         ${cellsHtml(rowIndex, row, columns, false, filter)}
         ${canEdit ? `<td class="grid-actions">${btn(t('common.delete'), { icon: 'trash', kind: 'danger-ghost', sm: true, attrs: `data-action="delete-row" data-row="${rowIndex}"` })}</td>` : ''}
-      </tr>`;
-        })
-        .join('');
+      </tr>`);
+    }
+    if (filter && !indexes.length) {
+        body.push(`<tr><td class="grid-empty-row" colspan="${columnCount}">${esc(t('project.noMatches'))}</td></tr>`);
+    }
 
     return `
     <div class="grid-shell">
@@ -473,10 +524,72 @@ function gridHtml() {
           </tr>
           ${headerRow}
         </thead>
-        <tbody>${body}</tbody>
+        <tbody>${body.join('')}</tbody>
       </table>
     </div>
   `;
+}
+
+function normalizedFilter() {
+    return state.filter.trim().toLowerCase();
+}
+
+function searchableText(value) {
+    return displayCell(value).toLowerCase();
+}
+
+function rowMatches(row, filter) {
+    return row.some((value) => !isBlankValue(value) && searchableText(value).includes(filter));
+}
+
+/** Body-row indexes that survive the current search (includes every row without a search). */
+function gridBodyIndexes() {
+    const filter = normalizedFilter();
+    const indexes = [];
+    for (let rowIndex = 1; rowIndex < state.rows.length; rowIndex += 1) {
+        if (!filter || rowMatches(state.rows[rowIndex], filter)) indexes.push(rowIndex);
+    }
+    return indexes;
+}
+
+/** Clamp the current page against the current row count / page size. */
+function gridPageMeta(totalItems) {
+    const pageSize = GRID_PAGE_SIZES.includes(Number(state.gridPageSize))
+        ? Number(state.gridPageSize)
+        : DEFAULT_GRID_PAGE_SIZE;
+    const pages = Math.max(1, Math.ceil(totalItems / pageSize));
+    const page = Math.min(Math.max(1, Number(state.gridPage) || 1), pages);
+    state.gridPage = page;
+    const start = (page - 1) * pageSize;
+    return {
+        page,
+        pages,
+        pageSize,
+        total: totalItems,
+        start,
+        end: Math.min(start + pageSize, totalItems),
+    };
+}
+
+function updateGridPager(mount, pageInfo) {
+    const info = mount.querySelector('[data-grid-page-info]');
+    if (info) {
+        info.textContent = t('project.gridPageInfo', {
+            page: pageInfo.page,
+            pages: pageInfo.pages,
+            total: pageInfo.total,
+        });
+    }
+    const prev = mount.querySelector('[data-action="grid-prev-page"]');
+    if (prev) prev.disabled = pageInfo.page <= 1;
+    const next = mount.querySelector('[data-action="grid-next-page"]');
+    if (next) next.disabled = pageInfo.page >= pageInfo.pages;
+    const first = mount.querySelector('[data-action="grid-first-page"]');
+    if (first) first.disabled = pageInfo.page <= 1;
+    const last = mount.querySelector('[data-action="grid-last-page"]');
+    if (last) last.disabled = pageInfo.page >= pageInfo.pages;
+    const size = mount.querySelector('[data-grid-page-size]');
+    if (size && Number(size.value) !== state.gridPageSize) size.value = String(state.gridPageSize);
 }
 
 function cellsHtml(rowIndex, row, columns, isHeaderRow, filter) {
@@ -485,7 +598,7 @@ function cellsHtml(rowIndex, row, columns, isHeaderRow, filter) {
         const value = col < row.length ? row[col] : null;
         const type = cellType(value);
         const blank = isBlankValue(value);
-        const match = filter && !blank && String(value).toLowerCase().includes(filter);
+        const match = filter && !blank && searchableText(value).includes(filter);
         out += `<td class="grid-cell is-type-${type}${isHeaderRow ? ' is-header' : ''}${blank ? ' is-empty' : ''}${state.canWrite ? ' is-editable' : ''
             }${match ? ' is-match' : ''}${isDirty(rowIndex, col) ? ' is-dirty' : ''}"
       data-row="${rowIndex}" data-col="${col}" data-sheet-cell="1">${esc(displayCell(value))}</td>`;
@@ -493,12 +606,8 @@ function cellsHtml(rowIndex, row, columns, isHeaderRow, filter) {
     return out;
 }
 
-function afterDataPaint(panel, mount, ctx) {
-    const gridHost = panel.querySelector('[data-grid]');
-    if (gridHost) gridHost.innerHTML = gridHtml();
-    applySticky(mount);
-    updateMatchInfo();
-    updateHiddenInfo();
+function afterDataPaint(_panel, mount) {
+    refreshGrid(mount);
 }
 
 /**
@@ -515,7 +624,9 @@ function applySticky(mount) {
     const letterRow = headRows[0];
     if (!letterRow) return;
     const headerRow = headRows[1] || null;
-    const bodyRows = [...table.querySelectorAll('tbody tr')];
+    const bodyRows = [...table.querySelectorAll('tbody tr')].filter(
+        (row) => !row.querySelector('.grid-empty-row')
+    );
     const columns = visibleColumns();
 
     if (state.frozenCols.size) {
@@ -591,18 +702,15 @@ window.addEventListener('resize', () => {
     if (state.tab === 'data' && state.mount) applySticky(state.mount);
 });
 
-function updateMatchInfo() {
+function updateMatchInfo(matchCount = null) {
     const node = document.querySelector('[data-match-info]');
     if (!node) return;
-    const filter = state.filter.trim().toLowerCase();
+    const filter = normalizedFilter();
     if (!filter) {
         node.textContent = state.canWrite ? t('project.editingHint') : '';
         return;
     }
-    const count = state.rows
-        .slice(1)
-        .filter((row) => row.some((value) => !isBlankValue(value) && String(value).toLowerCase().includes(filter)))
-        .length;
+    const count = matchCount === null ? gridBodyIndexes().length : matchCount;
     node.textContent = t('project.filtered', { n: count });
 }
 
@@ -611,6 +719,9 @@ function updateMatchInfo() {
 function versionsHtml() {
     if (!state.versions.length) return `<div class="card__body">${emptyState(t('project.noVersions'))}</div>`;
     const current = state.project.current_version_no;
+    const total = state.versionsTotal || state.versions.length;
+    const pages = Math.max(1, Math.ceil(total / VERSION_PAGE_SIZE));
+    const page = Math.min(Math.max(1, Math.floor(state.versionsOffset / VERSION_PAGE_SIZE) + 1), pages);
     return `<div>${state.versions
         .map((version) => {
             const isCurrent = version.version_no === current;
@@ -646,7 +757,34 @@ function versionsHtml() {
         </div>
       </div>`;
         })
-        .join('')}</div>`;
+        .join('')}
+      <div class="pagination">
+        <span class="pagination__info">${esc(t('common.total', { n: total }))}</span>
+        <div class="pagination__controls">
+          ${btn(t('common.firstPage'), {
+              icon: 'last-page',
+              sm: true,
+              attrs: `data-action="versions-first" data-flip-icon="1" ${page <= 1 ? 'disabled' : ''}`,
+          })}
+          ${btn(t('common.prev'), {
+              icon: 'back',
+              sm: true,
+              attrs: `data-action="versions-prev" ${page <= 1 ? 'disabled' : ''}`,
+          })}
+          <span class="pagination__page">${page} / ${pages}</span>
+          ${btn(t('common.next'), {
+              icon: 'chevron',
+              sm: true,
+              attrs: `data-action="versions-next" ${page >= pages ? 'disabled' : ''}`,
+          })}
+          ${btn(t('common.lastPage'), {
+              icon: 'last-page',
+              sm: true,
+              attrs: `data-action="versions-last" ${page >= pages ? 'disabled' : ''}`,
+          })}
+        </div>
+      </div>
+    </div>`;
 }
 
 /* ------------------------------------------------------------- logs panel */
@@ -755,6 +893,10 @@ function isDirty(row, col) {
     return !sameValue(value, reference);
 }
 
+function maxColumns(rows) {
+    return rows.reduce((width, row) => Math.max(width, row.length), 0);
+}
+
 function pendingCount() {
     let count = 0;
     const height = Math.max(state.rows.length, state.original.length);
@@ -766,6 +908,11 @@ function pendingCount() {
             if (!sameValue(a[col], b[col])) count += 1;
         }
     }
+    // Blank rows/columns still change the sheet shape even though every cell
+    // compares equal to its missing counterpart. Count dimensions as well, so
+    // "add row/column" enables Save and Discard immediately.
+    count += Math.abs(state.rows.length - state.original.length);
+    count += Math.abs(maxColumns(state.rows) - maxColumns(state.original));
     return count;
 }
 
@@ -796,7 +943,7 @@ function startEdit(cell, mount, ctx) {
         cell.classList.toggle('is-empty', isBlankValue(value));
     };
 
-    const commit = () => {
+    const commit = (refreshFilterNow = false) => {
         if (done) return;
         done = true;
         setCell(row, col, input.value);
@@ -804,7 +951,13 @@ function startEdit(cell, mount, ctx) {
         restore(value);
         cell.classList.toggle('is-dirty', isDirty(row, col));
         updatePendingBar();
-        updateMatchInfo();
+        if (!state.filter) {
+            updateMatchInfo();
+        } else if (refreshFilterNow) {
+            refreshGrid(mount);
+        } else {
+            scheduleGridFilterRefresh(mount);
+        }
     };
     const cancel = () => {
         if (done) return;
@@ -815,18 +968,18 @@ function startEdit(cell, mount, ctx) {
     input.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
             event.preventDefault();
-            commit();
+            commit(true);
             moveEdit(row, col + 1, mount, ctx);
         } else if (event.key === 'Escape') {
             event.preventDefault();
             cancel();
         } else if (event.key === 'Tab') {
             event.preventDefault();
-            commit();
+            commit(true);
             moveEdit(row, col + (event.shiftKey ? -1 : 1), mount, ctx);
         }
     });
-    input.addEventListener('blur', commit);
+    input.addEventListener('blur', () => commit());
 }
 
 function moveEdit(row, col, mount, ctx) {
@@ -876,38 +1029,34 @@ function bind(mount, ctx) {
         if (event.target.closest('[data-freeze-rows]')) {
             state.freezeRows = Number(event.target.value);
             refreshGrid(mount);
+            return;
+        }
+        if (event.target.closest('[data-grid-page-size]')) {
+            state.gridPageSize = Number(event.target.value);
+            state.gridPage = 1;
+            refreshGrid(mount);
         }
     };
     mount.addEventListener('change', mount.__changeHandler);
 
     bindMultiSelect(mount, { onChange: (box, chosen) => applyColumnChoice(mount, box, chosen) });
 
-    const search = mount.querySelector('[data-grid-search]');
-    if (search) {
-        let timer = null;
-        search.addEventListener('input', () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-                state.filter = search.value;
-                refreshGrid(mount);
-            }, 220);
-        });
-    }
-
-    // Debounced keyword filters of the change-log tab.
-    if (mount.__inputHandler) mount.removeEventListener('input', mount.__inputHandler);
-    mount.__inputHandler = (event) => {
-        const content = event.target.closest('[data-logs-search]');
-        const comment = event.target.closest('[data-logs-comment]');
-        if (!content && !comment) return;
-        clearTimeout(mount.__inputTimer);
-        mount.__inputTimer = setTimeout(() => {
-            if (content) state.logsQuery = content.value;
-            if (comment) state.logsComment = comment.value;
-            refreshLogList(mount).catch(toastError);
-        }, 320);
-    };
-    mount.addEventListener('input', mount.__inputHandler);
+    // Searches run only on magnifier click / Enter. The worksheet scan is
+    // deliberately not tied to typing, because filtering large sheets can take
+    // long enough to make every keystroke feel stuck.
+    bindSearch(mount, (input) => {
+        if (input.matches('[data-grid-search]')) {
+            submitGridSearch(mount, input);
+            return;
+        }
+        if (input.matches('[data-logs-search], [data-logs-comment]')) {
+            const content = mount.querySelector('[data-logs-search]');
+            const comment = mount.querySelector('[data-logs-comment]');
+            if (content) state.logsQuery = content.value.trim();
+            if (comment) state.logsComment = comment.value.trim();
+            submitLogsSearch(mount);
+        }
+    });
 }
 
 /**
@@ -932,11 +1081,15 @@ function applyColumnChoice(mount, box, chosen) {
 }
 
 async function switchSheet(sheetId, mount, ctx) {
+    const card = mount.querySelector('.card');
+    setBusy(card, true, t('common.loading'));
     try {
         await loadSheet(sheetId);
     } catch (error) {
         toastError(error);
         return;
+    } finally {
+        setBusy(card, false);
     }
     paint(mount, ctx);
 }
@@ -948,15 +1101,17 @@ async function handleAction(node, mount, ctx, event) {
     switch (action) {
         case 'tab': {
             state.tab = node.dataset.tab;
-            if (state.tab === 'data' && state.sheetId && state.loadedSheetId !== state.sheetId) {
-                try {
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.loading'));
+            try {
+                if (state.tab === 'data' && state.sheetId && state.loadedSheetId !== state.sheetId) {
                     await loadSheet(state.sheetId);
-                } catch (error) {
-                    toastError(error);
                 }
+                if (state.tab === 'logs') await loadLogs(0);
+                if (state.tab === 'versions') await loadVersions();
+            } catch (error) {
+                toastError(error);
             }
-            if (state.tab === 'logs') await loadLogs(0);
-            if (state.tab === 'versions') await loadVersions();
             paint(mount, ctx);
             return;
         }
@@ -970,11 +1125,15 @@ async function handleAction(node, mount, ctx, event) {
             return;
         }
         case 'export': {
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.exporting'));
             try {
                 await download(`/projects/${project.id}/export`, `${project.name}.xlsx`);
                 toast(t('common.export'), 'success');
             } catch (error) {
                 toastError(error);
+            } finally {
+                setBusy(card, false);
             }
             return;
         }
@@ -1003,6 +1162,8 @@ async function handleAction(node, mount, ctx, event) {
             const width = gridWidth();
             const previous = state.rows[state.rows.length - 1] || [];
             state.rows.push(new Array(Math.max(width, previous.length)).fill(null));
+            // Jump to the last page so the newly appended row is visible.
+            state.gridPage = Math.max(1, Math.ceil(Math.max(state.rows.length - 1, 0) / state.gridPageSize));
             // A full repaint: the toolbar's column / row-freeze choices and the
             // sheet summary all describe the shape we just changed.
             paint(mount, ctx);
@@ -1073,6 +1234,8 @@ async function handleAction(node, mount, ctx, event) {
             openSheetImport();
             return;
         case 'export-sheet': {
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.exporting'));
             try {
                 await download(
                     `/projects/${project.id}/sheets/${state.sheetId}/export`,
@@ -1083,6 +1246,8 @@ async function handleAction(node, mount, ctx, event) {
                 toast(t('project.exportSheet'), 'success');
             } catch (error) {
                 toastError(error);
+            } finally {
+                setBusy(card, false);
             }
             return;
         }
@@ -1096,6 +1261,8 @@ async function handleAction(node, mount, ctx, event) {
             await saveSheet(mount, ctx);
             return;
         case 'download-version': {
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.exporting'));
             try {
                 await download(
                     `/projects/${project.id}/versions/${node.dataset.version}/download`,
@@ -1103,6 +1270,8 @@ async function handleAction(node, mount, ctx, event) {
                 );
             } catch (error) {
                 toastError(error);
+            } finally {
+                setBusy(card, false);
             }
             return;
         }
@@ -1118,6 +1287,8 @@ async function handleAction(node, mount, ctx, event) {
                 kind: 'danger',
             });
             if (comment === null) return;
+            const card = mount.querySelector('.card');
+            setBusy(card, true, t('common.restoring'));
             try {
                 const result = await api.restoreVersion(
                     project.id,
@@ -1130,22 +1301,88 @@ async function handleAction(node, mount, ctx, event) {
                 await reload(mount, ctx, { keepTab: true });
             } catch (error) {
                 toastError(error);
+            } finally {
+                setBusy(card, false);
             }
             return;
         }
         case 'logs-prev':
-            await loadLogs(Math.max(state.logsOffset - LOG_PAGE_SIZE, 0));
-            paint(mount, ctx);
+        case 'logs-next': {
+            const wrap = mount.querySelector('.card');
+            const offset = action === 'logs-prev'
+                ? Math.max(state.logsOffset - LOG_PAGE_SIZE, 0)
+                : state.logsOffset + LOG_PAGE_SIZE;
+            setBusy(wrap, true, t('common.loading'));
+            try {
+                await loadLogs(offset);
+                paint(mount, ctx);
+            } catch (error) {
+                toastError(error);
+            } finally {
+                setBusy(wrap, false);
+            }
             return;
-        case 'logs-next':
-            await loadLogs(state.logsOffset + LOG_PAGE_SIZE);
-            paint(mount, ctx);
-            return;
+        }
         case 'logs-reset': {
             state.logsQuery = '';
             state.logsComment = '';
-            await loadLogs(0);
-            paint(mount, ctx);
+            const wrap = mount.querySelector('.card');
+            setBusy(wrap, true, t('common.loading'));
+            try {
+                await loadLogs(0);
+                paint(mount, ctx);
+            } catch (error) {
+                toastError(error);
+            } finally {
+                setBusy(wrap, false);
+            }
+            return;
+        }
+        case 'versions-first':
+            await navigateVersions(0, mount, ctx);
+            return;
+        case 'versions-prev':
+            await navigateVersions(
+                Math.max(0, state.versionsOffset - VERSION_PAGE_SIZE),
+                mount,
+                ctx
+            );
+            return;
+        case 'versions-next': {
+            const pages = Math.max(1, Math.ceil(state.versionsTotal / VERSION_PAGE_SIZE));
+            const page = Math.floor(state.versionsOffset / VERSION_PAGE_SIZE) + 1;
+            if (page < pages) {
+                await navigateVersions(
+                    state.versionsOffset + VERSION_PAGE_SIZE,
+                    mount,
+                    ctx
+                );
+            }
+            return;
+        }
+        case 'versions-last': {
+            const pages = Math.max(1, Math.ceil(state.versionsTotal / VERSION_PAGE_SIZE));
+            await navigateVersions((pages - 1) * VERSION_PAGE_SIZE, mount, ctx);
+            return;
+        }
+        case 'grid-prev-page': {
+            state.gridPage = Math.max(1, state.gridPage - 1);
+            refreshGrid(mount);
+            return;
+        }
+        case 'grid-first-page': {
+            state.gridPage = 1;
+            refreshGrid(mount);
+            return;
+        }
+        case 'grid-next-page': {
+            state.gridPage += 1;
+            refreshGrid(mount);
+            return;
+        }
+        case 'grid-last-page': {
+            state.gridPage = gridPageMeta(gridBodyIndexes().length).pages;
+            refreshGrid(mount);
             return;
         }
         default:
@@ -1164,12 +1401,85 @@ function gridWidth() {
 }
 
 function refreshGrid(mount) {
+    if (mount.__filterRefreshTimer) {
+        clearTimeout(mount.__filterRefreshTimer);
+        mount.__filterRefreshTimer = null;
+    }
+    const indexes = gridBodyIndexes();
+    const pageInfo = gridPageMeta(indexes.length);
     const gridHost = mount.querySelector('[data-grid]');
-    if (gridHost) gridHost.innerHTML = gridHtml();
+    if (gridHost) gridHost.innerHTML = gridHtml(indexes, pageInfo);
     applySticky(mount);
     updatePendingBar();
-    updateMatchInfo();
+    updateMatchInfo(pageInfo.total);
     updateHiddenInfo();
+    updateGridPager(mount, pageInfo);
+}
+
+/**
+ * After editing inside a filtered grid, wait until the user leaves the cell
+ * (or finishes moving between cells) before rebuilding the filtered rows. This
+ * keeps click-to-edit from losing its click while still keeping counts, pages
+ * and visible rows in sync once editing pauses.
+ */
+function scheduleGridFilterRefresh(mount) {
+    if (mount.__filterRefreshTimer) clearTimeout(mount.__filterRefreshTimer);
+    mount.__filterRefreshTimer = setTimeout(() => {
+        mount.__filterRefreshTimer = null;
+        if (!mount.isConnected || state.tab !== 'data' || !state.filter) return;
+        if (mount.querySelector('.grid-input')) {
+            scheduleGridFilterRefresh(mount);
+            return;
+        }
+        refreshGrid(mount);
+    }, 120);
+}
+
+/** Give the browser one frame to paint the busy overlay before heavy work. */
+function nextPaint() {
+    return new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+}
+
+async function submitGridSearch(mount, input) {
+    if (state.gridSearching) return;
+    const next = input.value.trim();
+    if (next === state.filter.trim()) return;
+
+    state.gridSearching = true;
+    const card = mount.querySelector('.card');
+    const button = input.closest('.search-box')?.querySelector('[data-search-submit]');
+    if (button) button.disabled = true;
+    setBusy(card, true, t('common.searching'));
+    try {
+        await nextPaint();
+        if (!mount.isConnected) return;
+        state.filter = next;
+        state.gridPage = 1;
+        refreshGrid(mount);
+    } catch (error) {
+        toastError(error);
+    } finally {
+        if (button) button.disabled = false;
+        setBusy(card, false);
+        state.gridSearching = false;
+    }
+}
+
+async function submitLogsSearch(mount) {
+    if (state.logsSearching) return;
+    state.logsSearching = true;
+    const card = mount.querySelector('.card');
+    setBusy(card, true, t('common.searching'));
+    try {
+        await refreshLogList(mount);
+    } catch (error) {
+        toastError(error);
+    } finally {
+        setBusy(card, false);
+        state.logsSearching = false;
+    }
 }
 
 async function loadLogs(offset) {
@@ -1184,10 +1494,7 @@ async function loadLogs(offset) {
     state.logsOffset = offset;
 }
 
-/**
- * Re-run the log query and swap only the list, so the filter inputs keep their
- * focus and caret while the user is still typing.
- */
+/** Re-run the log query and swap only the list, keeping the toolbar in place. */
 async function refreshLogList(mount) {
     await loadLogs(0);
     const body = mount.querySelector('[data-logs-body]');
@@ -1198,9 +1505,27 @@ async function refreshLogList(mount) {
     if (total) total.textContent = t('common.total', { n: state.logsTotal });
 }
 
-async function loadVersions() {
-    const payload = await api.listVersions(state.projectId, { limit: 100 });
+async function loadVersions(offset = 0) {
+    const payload = await api.listVersions(state.projectId, {
+        limit: VERSION_PAGE_SIZE,
+        offset,
+    });
     state.versions = payload.items;
+    state.versionsTotal = payload.total;
+    state.versionsOffset = offset;
+}
+
+async function navigateVersions(offset, mount, ctx) {
+    const card = mount.querySelector('.card');
+    setBusy(card, true, t('common.loading'));
+    try {
+        await loadVersions(offset);
+        paint(mount, ctx);
+    } catch (error) {
+        toastError(error);
+    } finally {
+        setBusy(card, false);
+    }
 }
 
 /* ---------------------------------------------------------------- actions */
@@ -1220,10 +1545,13 @@ async function saveSheet(mount, ctx) {
         icon: 'save',
     });
     if (comment === null) return;
+    const card = mount.querySelector('.card');
+    setBusy(card, true, t('common.saving'));
     try {
         const result = await api.saveSheet(state.projectId, state.sheetId, {
             rows: state.rows,
             note: comment,
+            base_revision: state.sheetRevision,
         });
         if (!result.changed) {
             toast(t('project.noChanges'), 'info');
@@ -1235,6 +1563,8 @@ async function saveSheet(mount, ctx) {
         await reload(mount, ctx, { keepTab: true });
     } catch (error) {
         toastError(error);
+    } finally {
+        setBusy(card, false);
     }
 }
 
@@ -1253,16 +1583,23 @@ async function openUpload() {
                 message: t('project.uploadCommentFile', { name: file.name }),
                 confirmLabel: t(initial ? 'project.uploadInitial' : 'project.uploadReplace'),
                 icon: 'upload',
+                hint: t('project.valuesOnlyHint'),
             });
             if (comment === null) return;
-            const result = await upload(`/projects/${state.projectId}/upload`, file, {
-                fields: { note: comment },
-            });
-            toast(t('project.saved', { n: result.version ? vlabel(result.version) : versionLabel(1) }), 'success');
-            state.rows = [];
-            state.original = [];
-            state.sheetId = null;
-            await reload(state.mount, state.ctx, { keepTab: true });
+            const card = state.mount.querySelector('.card');
+            setBusy(card, true, t('common.uploading'));
+            try {
+                const result = await upload(`/projects/${state.projectId}/upload`, file, {
+                    fields: { note: comment },
+                });
+                toast(t('project.saved', { n: result.version ? vlabel(result.version) : versionLabel(1) }), 'success');
+                state.rows = [];
+                state.original = [];
+                state.sheetId = null;
+                await reload(state.mount, state.ctx, { keepTab: true });
+            } finally {
+                setBusy(card, false);
+            }
         } catch (error) {
             toastError(error);
         } finally {
@@ -1346,6 +1683,7 @@ function importSheetDialog(file) {
                     const mode = form.querySelector('[name="mode"]').value;
                     const name = form.querySelector('[data-import-name]').value.trim();
                     const comment = form.querySelector('[data-import-comment]').value.trim();
+                    setBusy(overlay, true, t('common.uploading'));
                     try {
                         const result = await upload(
                             `/projects/${project.id}/sheets/import`,
@@ -1381,6 +1719,8 @@ function importSheetDialog(file) {
                         toastError(error);
                         // Keep the dialog open: another mode may still work.
                         return false;
+                    } finally {
+                        setBusy(overlay, false);
                     }
                     return true;
                 },

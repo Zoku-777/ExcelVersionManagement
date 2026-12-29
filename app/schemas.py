@@ -72,6 +72,7 @@ class ProjectUpdate(BaseModel):
 class SheetSaveRequest(BaseModel):
     rows: list[list[Any]] = Field(default_factory=list)
     note: str = Field(default="", max_length=1000)
+    base_revision: str | None = Field(default=None, max_length=64)
 
 
 class SheetCreate(BaseModel):

@@ -435,9 +435,14 @@ html[data-theme='dark'] .avatar {
     flex: none;
 }
 
+.btn[data-flip-icon] .icon {
+    transform: rotate(180deg);
+}
+
 /* ------------------------------------------------------------------- cards */
 
 .card {
+    position: relative;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -927,16 +932,45 @@ a.link:hover {
 }
 
 .search-box .icon {
-    position: absolute;
-    left: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: var(--text-faint);
+    position: static;
+    transform: none;
+    color: inherit;
     pointer-events: none;
 }
 
+.search-box__submit {
+    position: absolute;
+    left: 4px;
+    top: 50%;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-faint);
+    cursor: pointer;
+    transform: translateY(-50%);
+    transition: background 0.14s ease, color 0.14s ease;
+}
+
+.search-box__submit:hover:not(:disabled),
+.search-box__submit:focus-visible {
+    background: var(--brand-soft);
+    color: var(--brand-strong);
+    outline: none;
+}
+
+.search-box__submit:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
 .search-box .input {
-    padding-left: 32px;
+    padding-left: 36px;
 }
 
 /* -------------------------------------------------------------------- tabs */
@@ -1431,6 +1465,15 @@ table.grid td.grid-actions {
     color: transparent;
 }
 
+.grid-empty-row {
+    padding: 30px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-faint);
+    text-align: center;
+    font-size: 13px;
+}
+
 /* Frozen panes. The `left` / `top` offsets and the paint order are written
    inline by the grid renderer, because only a laid-out table knows how wide a
    column or tall a row is. Only the visual affordances live here. */
@@ -1672,6 +1715,32 @@ html[data-theme='dark'] .version-row__no {
     display: inline-block;
 }
 
+/* A translucent busy state for cards and dialogs, so slow uploads/searches
+   cannot be mistaken for an unresponsive page. */
+
+.busy-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 24px;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    backdrop-filter: blur(1.5px);
+    color: var(--text-soft);
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+    cursor: progress;
+}
+
+.busy-overlay .spinner {
+    flex: none;
+}
+
 @keyframes spin {
     to {
         transform: rotate(360deg);
@@ -1697,6 +1766,52 @@ html[data-theme='dark'] .version-row__no {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.pagination__controls.grid-pager {
+    flex: 1;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.grid-pager__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.grid-pager__nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+}
+
+.grid-pager__size {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-faint);
+    font-size: 12.5px;
+    white-space: nowrap;
+}
+
+.grid-page-size {
+    width: auto;
+    min-width: 92px;
+    padding: 5px 28px 5px 9px;
+    font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+    .grid-pager__nav {
+        width: 100%;
+        justify-content: flex-end;
+        padding-left: 0;
+        border-left: none;
+    }
 }
 
 .pagination__page {

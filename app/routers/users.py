@@ -36,7 +36,7 @@ def _role_for_new_user(db: Session, role_id: int | None) -> models.Role | None:
     """Resolve the role of a new user, falling back to the default role.
 
     New accounts are never left without a role: when the caller does not pick
-    one explicitly the built-in ``manager`` role is used.
+    one explicitly the read-only ``viewer`` role is used.
     """
     role = _assert_role_exists(db, role_id)
     if role is not None:
@@ -164,7 +164,7 @@ def update_user(
 
     if payload.display_name is not None:
         user.display_name = payload.display_name.strip()
-    if payload.email is not None:
+    if "email" in payload.model_fields_set:
         user.email = payload.email or None
 
     if payload.is_active is not None and payload.is_active != user.is_active:

@@ -10,7 +10,13 @@ import pytest
 from openpyxl import Workbook, load_workbook
 
 from app import excel_io
-from app.excel_io import ExcelError, build_xlsx, parse_xlsx, sheet_summary
+from app.excel_io import (
+    ExcelError,
+    ExcelTooManyRowsError,
+    build_xlsx,
+    parse_xlsx,
+    sheet_summary,
+)
 from app.matrix import diff_rows, trim_matrix
 from tests.conftest import SAMPLE_ROWS
 
@@ -78,6 +84,38 @@ def test_parse_trims_trailing_blank_rows_and_columns():
 def test_parse_rejects_unreadable_input():
     with pytest.raises(ExcelError):
         parse_xlsx(b"definitely not a workbook")
+
+
+def test_parse_rejects_rows_beyond_the_configured_limit(monkeypatch):
+    monkeypatch.setattr(excel_io.config, "MAX_SHEET_ROWS", 3)
+
+    exact = _workbook_bytes({"S": [["h"], [1], [2]]})
+    assert len(parse_xlsx(exact)[0].rows) == 3
+
+    too_long = _workbook_bytes({"S": [["h"], [1], [2], [3]]})
+    with pytest.raises(ExcelTooManyRowsError) as excinfo:
+        parse_xlsx(too_long)
+    assert excinfo.value.sheet_name == "S"
+    assert excinfo.value.max_rows == 3
+
+
+def test_parse_does_not_silently_keep_a_partial_sheet(monkeypatch):
+    class _BrokenWorksheet:
+        title = "Broken"
+
+        def iter_rows(self, values_only=True):  # noqa: ARG002
+            yield ("header",)
+            raise ValueError("corrupt row")
+
+    class _BrokenWorkbook:
+        worksheets = [_BrokenWorksheet()]
+
+        def close(self) -> None:  # pragma: no cover - nothing to close
+            pass
+
+    monkeypatch.setattr(excel_io, "load_workbook", lambda *a, **k: _BrokenWorkbook())
+    with pytest.raises(ExcelError, match="failed to read worksheet 'Broken'"):
+        parse_xlsx(b"whatever")
 
 
 def test_parse_rejects_a_workbook_without_sheets(monkeypatch):

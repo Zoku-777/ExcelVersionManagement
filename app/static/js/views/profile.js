@@ -1,5 +1,5 @@
 /** Profile: account summary, change password, own projects. */
-import { api } from '../api.js';
+import { api, setToken } from '../api.js';
 import { formatDate, t, versionLabel } from '../i18n.js';
 import { permissionChips } from '../perms.js';
 import {
@@ -9,6 +9,7 @@ import {
     field,
     icon,
     modal,
+    roleLabel,
     spinner,
     toast,
     toastError,
@@ -54,7 +55,7 @@ function paint(mount, ctx) {
           <span class="avatar avatar--lg">${esc(initials)}</span>
           <div>
             <h2>${esc(user.display_name || user.username)}</h2>
-            <p class="cell-muted">@${esc(user.username)} · ${esc(user.role_name || t('users.noRole'))}</p>
+            <p class="cell-muted">@${esc(user.username)} · ${esc(roleLabel(user.role_name))}</p>
             <div class="chip-row">
               ${permissionChips(state.permissions, state.catalogue)}
             </div>
@@ -136,7 +137,8 @@ function changePassword(ctx) {
                         return false;
                     }
                     try {
-                        await api.changePassword(form.current.value, form.next.value);
+                        const result = await api.changePassword(form.current.value, form.next.value);
+                        setToken(result.access_token);
                         toast(t('auth.passwordChanged'), 'success');
                         void ctx;
                     } catch (error) {

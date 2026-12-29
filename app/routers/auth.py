@@ -34,7 +34,11 @@ def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)) -> dict:
     user.last_login_at = utcnow()
     db.commit()
 
-    token, expires_in = create_access_token(user.id, {"username": user.username})
+    token, expires_in = create_access_token(
+        user.id,
+        {"username": user.username},
+        password_hash=user.password_hash,
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -58,4 +62,14 @@ def change_password(
         raise api_error(400, "auth.wrong_password")
     user.password_hash = hash_password(payload.new_password)
     db.commit()
-    return {"ok": True}
+    token, expires_in = create_access_token(
+        user.id,
+        {"username": user.username},
+        password_hash=user.password_hash,
+    )
+    return {
+        "ok": True,
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+    }
