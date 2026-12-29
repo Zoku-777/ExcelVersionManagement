@@ -164,6 +164,7 @@ export function pickFile(event, suffixes) {
 export const api = {
     login: (username, password) => request('/auth/login', { method: 'POST', body: { username, password } }),
     me: () => request('/auth/me'),
+    logout: () => request('/auth/logout', { method: 'POST' }),
     changePassword: (current_password, new_password) =>
         request('/auth/change-password', { method: 'POST', body: { current_password, new_password } }),
 

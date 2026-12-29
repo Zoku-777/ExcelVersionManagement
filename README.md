@@ -238,9 +238,12 @@ docker compose up -d --build
 | ---- | --------------------------- | ------------------ |
 | POST | `/api/auth/login`           | 用户名密码换取 JWT |
 | GET  | `/api/auth/me`              | 当前用户与权限     |
+| POST | `/api/auth/logout`          | 退出当前会话，使当前令牌立即失效 |
 | POST | `/api/auth/change-password` | 修改自己的密码，返回新的访问令牌并立即使旧令牌失效 |
 
 > 登录时**用户名不区分大小写**（`Admin` / `admin` 均可登录内置管理员账号）。
+>
+> **单会话策略**：每个账号在任意时刻只保留一个有效登录。新的登录会立即让此前所有设备 / 浏览器上的令牌失效（旧设备下一次请求返回 `401 auth.session_replaced` 并被要求重新登录）；退出登录、修改密码、管理员重置密码、停用或删除账号也会撤销对应会话。升级到该版本后，旧令牌因缺少会话标识全部失效，需要重新登录。
 
 ### 用户
 
@@ -270,7 +273,7 @@ docker compose up -d --build
 | POST                 | `/api/projects`                              | 新建项目                                                                                                                             |
 | GET / PATCH / DELETE | `/api/projects/{id}`                         | 详情（含 `can_edit`/`can_delete`）/ 更新元数据与归档（需 `project.edit`[`_all`]）/ 删除（需 `project.delete`[`_all`]，连带删除快照） |
 | GET                  | `/api/activity`                              | 日志总览（`limit` 默认 5、最大 50；`project_id`、`user_id`、`q`、`comment`、`date_from`、`date_to`、`tz_offset_minutes` 均可选；返回当前范围的候选修改人 `user_options`） |
-| GET                  | `/api/projects/{id}/logs`                    | 该项目分页日志（同样支持 `q` 与 `comment`）                                                                                          |
+| GET                  | `/api/projects/{id}/logs`                    | 该项目分页日志（支持 `q`、`comment`、`user_id`；返回当前项目的候选修改人 `user_options`）                                            |
 | POST                 | `/api/projects/{id}/upload`                  | 上传初始文件（`replace=false`）或替换内容（`replace=true`）                                                                          |
 | GET                  | `/api/projects/{id}/export`                  | 导出当前内容为 xlsx                                                                                                                  |
 | GET                  | `/api/projects/{id}/versions`                | 版本列表                                                                                                                             |
@@ -299,15 +302,16 @@ docker compose up -d --build
 | 路由              | 页面     | 需要的权限     | 说明                                                                               |
 | ----------------- | -------- | -------------- | ---------------------------------------------------------------------------------- |
 | `#/projects`      | 项目管理 | `project.view` | 只保留筛选条件（项目名称 / 所有者）+ 项目表格，可导入导出                          |
-| `#/projects/{id}` | 项目详情 | `project.view` | 概览 / 数据编辑 / 版本历史 / 变更日志 四个标签页                                   |
+| `#/projects/{id}` | 项目详情 | `project.view` | 概览 / 数据编辑 / 版本历史 / 变更日志（含修改人、内容、备注筛选）四个标签页       |
 | `#/logs`          | 项目日志 | `project.view` | 独立的日志总览页：项目、修改人、修改内容、提交备注、修改日期区间筛选 + 重置按钮    |
 | `#/users`         | 用户管理 | `user.view`    | 关键词 / 角色 / 状态筛选；列表内一键启用 / 停用（新建用户默认 `viewer` + 已启用） |
 | `#/profile`       | 个人设置 | 登录即可       | 个人信息、权限清单、修改密码                                                       |
 
 界面约定：
 
-- 所有按钮统一为**图标 + 文本**（`ui.js` 的 `btn()` / `linkBtn()` 生成）。
+- 所有按钮统一为**图标 + 文本**（`ui.js` 的 `btn()` / `linkBtn()` 生成）；密码显示 / 隐藏按钮为例外，使用输入框内的单图标按钮。
 - 所有搜索与筛选控件都使用 `filterField()` 包一层可见标签（包含 `<select>` 下拉框）。
+- 密码输入框统一提供「显示密码 / 隐藏密码」切换（`ui.js` 的 `passwordField()`）；新建用户、重置密码和修改密码均要求两次输入一致。用户名为 3–64 位，仅限字母、数字、下划线 `_`、点 `.` 和连字符 `-`；密码为 6–256 位。格式提示只显示在新建用户表单中，登录页与密码重置 / 修改弹窗不显示规则提示。
 
 ---
 
@@ -343,6 +347,7 @@ SQLite（WAL 模式）。核心取舍：
 | 表                 | 关键字段                                                                                                | 说明                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
 | `users`            | `username`(唯一)、`password_hash`、`role_id`、`is_active`、`is_system`                                  | 密码使用 PBKDF2-SHA256（260000 轮 + 随机盐）    |
+| `user_sessions`    | `user_id`(主键)、`session_id`、`created_at`                                                             | 每账号最多一行，保存当前唯一有效登录会话        |
 | `roles`            | `name`(唯一)、`permissions`(JSON 数组)、`is_system`                                                     | 系统角色不可改不可删                            |
 | `projects`         | `name`、`owner_id`、`status`（`active` / `archived`）、`current_version_no`、`sheet_count`、`row_count` | 冗余计数便于列表展示；`archived` 使项目变为只读 |
 | `sheets`           | `project_id`+`name` 唯一、`position`、`rows_json`、`row_count`、`col_count`                             | 一张工作表 = 一行                               |
@@ -422,7 +427,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests/test_matrix.py -v
 ```
 
-测试套件当前共 **217 项用例**。
+测试套件当前共 **220 项用例**。
 
 推送到 `main` 或提交 Pull Request 时，GitHub Actions 会在 `ubuntu-22.04` 上自动
 执行全量测试、构建容器镜像并检查 `/api/health`。

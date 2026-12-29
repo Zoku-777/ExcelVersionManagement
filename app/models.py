@@ -135,6 +135,26 @@ class User(Base):
         return permission in self.permissions
 
 
+class UserSession(Base):
+    """The single active login session of an account.
+
+    The random ``session_id`` is embedded in the JWT as its ``sid`` claim and
+    compared on every authenticated request.  A new login replaces the row, so
+    every token issued to an older device is rejected immediately; logging out
+    deletes the row.
+    """
+
+    __tablename__ = "user_sessions"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    session_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, nullable=False
+    )
+
+
 # ---------------------------------------------------------------------------
 # Excel projects
 # ---------------------------------------------------------------------------

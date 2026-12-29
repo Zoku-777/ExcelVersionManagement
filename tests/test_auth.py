@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.conftest import ADMIN_PASSWORD, ADMIN_USERNAME, login
+from tests.conftest import ADMIN_PASSWORD, ADMIN_USERNAME, create_user, login
 
 
 def test_health_is_public(client):
@@ -70,6 +70,49 @@ def test_me_returns_current_user(client, auth):
     body = client.get("/api/auth/me", headers=auth).json()
     assert body["username"] == ADMIN_USERNAME
     assert "project.edit_all" in body["permissions"]
+
+
+def test_second_login_replaces_the_previous_session(client, auth):
+    create_user(client, auth, username="single01")
+    first = login(client, username="single01", password="secret123").json()[
+        "access_token"
+    ]
+    second = login(client, username="single01", password="secret123").json()[
+        "access_token"
+    ]
+    assert first != second
+
+    old_session = client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {first}"}
+    )
+    assert old_session.status_code == 401
+    assert old_session.json()["detail"]["code"] == "auth.session_replaced"
+
+    new_session = client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {second}"}
+    )
+    assert new_session.status_code == 200
+    assert new_session.json()["username"] == "single01"
+
+    # Replacing one account's session must not affect another account.
+    assert client.get("/api/auth/me", headers=auth).status_code == 200
+
+
+def test_logout_revokes_the_current_session(client, auth):
+    create_user(client, auth, username="signout01")
+    token = login(client, username="signout01", password="secret123").json()[
+        "access_token"
+    ]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    after_logout = client.get("/api/auth/me", headers=headers)
+    assert after_logout.status_code == 401
+    assert after_logout.json()["detail"]["code"] == "auth.invalid_token"
+    # The account can still sign in again afterwards.
+    assert (
+        login(client, username="signout01", password="secret123").status_code == 200
+    )
 
 
 def test_change_password_happy_path_and_login_with_new_password(client, auth):

@@ -405,11 +405,12 @@ def project_logs(
     offset: int = Query(0, ge=0),
     q: str | None = Query(None, max_length=200),
     comment: str | None = Query(None, max_length=200),
+    user_id: int | None = Query(None),
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     project = get_project_for_user(project_id, db, user)
-    filters = _log_filters([project.id], q=q, comment=comment)
+    filters = _log_filters([project.id], q=q, comment=comment, user_id=user_id)
     total = db.query(func.count(models.ChangeLog.id)).filter(*filters).scalar() or 0
     logs = (
         db.query(models.ChangeLog)
@@ -419,7 +420,11 @@ def project_logs(
         .limit(limit)
         .all()
     )
-    return {"total": total, "items": [project_service.log_to_dict(log) for log in logs]}
+    return {
+        "total": total,
+        "items": [project_service.log_to_dict(log) for log in logs],
+        "user_options": _activity_user_options(db, project.id),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -46,6 +46,7 @@ export function icon(name, size = 16) {
         'last-page': 'M12 3h2v10h-2V3zM4 3l6 5-6 5V3z',
         filter: 'M2 2.5h12l-4.7 5.4v5.6l-2.6-1.3V7.9L2 2.5z',
         eye: 'M8 3.2c3.4 0 6.3 2.2 7.6 4.8-1.3 2.6-4.2 4.8-7.6 4.8s-6.3-2.2-7.6-4.8C1.7 5.4 4.6 3.2 8 3.2zm0 1.6a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zm0 1.7a1.5 1.5 0 110 3 1.5 1.5 0 010-3z',
+        'eye-off': 'M13.359 11.238C15.06 9.72 16 8 16 8s-3-5.5-8-5.5a7.028 7.028 0 0 0-2.79.588l.77.771A5.944 5.944 0 0 1 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.134 13.134 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755-.165.165-.337.328-.517.486l.708.709z M11.297 9.176a3.5 3.5 0 0 0-4.474-4.474l.823.823a2.5 2.5 0 0 1 2.829 2.829l.822.822zm-2.943 1.299.822.822a3.5 3.5 0 0 1-4.474-4.474l.823.823a2.5 2.5 0 0 0 2.829 2.829z M3.35 5.47c-.18.16-.353.322-.518.487A13.134 13.134 0 0 0 1.172 8l.195.288c.335.48.83 1.12 1.465 1.755C4.121 11.332 5.881 12.5 8 12.5c.716 0 1.39-.133 2.02-.36l.77.772A7.029 7.029 0 0 1 8 13.5C3 13.5 0 8 0 8s.939-1.721 2.641-3.238l.708.709zm10.296 8.884-12-12 .708-.708 12 12-.708.708z',
         pin: 'M11 1.4l3.6 3.6-1.4 1.4-.7-.7-3 3v2.5L7 8.7 2.7 13 1.4 11.7 5.7 7.4 3.1 4.8h2.5l3-3-.7-.7L11 1.4z',
         check: 'M6.3 12.4L1.7 7.8l1.4-1.4 3.2 3.2 6.6-6.6 1.4 1.4-8 8z',
         close: 'M3.5 2.1L8 6.6l4.5-4.5 1.4 1.4L9.4 8l4.5 4.5-1.4 1.4L8 9.4l-4.5 4.5-1.4-1.4L6.6 8 2.1 3.5l1.4-1.4z',
@@ -299,6 +300,7 @@ export function modal({ title, body, buttons = [], size = '', onMount }) {
     clear(host);
     host.hidden = false;
     host.appendChild(overlay);
+    bindPasswordToggles(overlay);
     requestAnimationFrame(() => overlay.classList.add('is-visible'));
 
     return new Promise((resolve) => {
@@ -492,6 +494,74 @@ export function field({ label, name, value = '', type = 'text', required = false
       ${hint ? `<span class="field__hint">${esc(hint)}</span>` : ''}
     </label>
   `;
+}
+
+let passwordFieldSeq = 0;
+
+/**
+ * Password input with a show/hide toggle button.
+ *
+ * The button only switches the input type between ``password`` and ``text``;
+ * the value is left untouched. ``bindPasswordToggles()`` wires the click
+ * handler, and ``modal()`` does that automatically for dialogs.
+ */
+export function passwordField({
+    label,
+    name,
+    value = '',
+    required = false,
+    placeholder = '',
+    hint = '',
+    attrs = '',
+    autocomplete = 'new-password',
+    minlength = '',
+    maxlength = '',
+}) {
+    const id = `password-field-${++passwordFieldSeq}`;
+    const limits = [
+        minlength ? `minlength="${esc(minlength)}"` : '',
+        maxlength ? `maxlength="${esc(maxlength)}"` : '',
+        autocomplete ? `autocomplete="${esc(autocomplete)}"` : '',
+    ]
+        .filter(Boolean)
+        .join(' ');
+    const toggleLabel = t('auth.showPassword');
+    return `
+    <div class="field">
+      <label class="field__label" for="${id}">${esc(label)}${required ? ' <em>*</em>' : ''}</label>
+      <div class="password-field">
+        <input class="input" id="${id}" type="password" name="${esc(name)}" value="${esc(value)}"
+               ${placeholder ? `placeholder="${esc(placeholder)}"` : ''} ${required ? 'required' : ''} ${limits} ${attrs} />
+        ${btn('', {
+            icon: 'eye',
+            title: toggleLabel,
+            attrs: `type="button" data-password-toggle aria-pressed="false" aria-label="${esc(toggleLabel)}"`,
+        })}
+      </div>
+      ${hint ? `<span class="field__hint">${esc(hint)}</span>` : ''}
+    </div>
+  `;
+}
+
+/** Wire the show/hide buttons rendered by ``passwordField()`` under ``root``. */
+export function bindPasswordToggles(root) {
+    root.querySelectorAll('[data-password-toggle]').forEach((button) => {
+        if (button.dataset.passwordToggleReady) return;
+        button.dataset.passwordToggleReady = '1';
+        button.addEventListener('click', () => {
+            const wrapper = button.closest('.password-field');
+            const input = wrapper && wrapper.querySelector('input');
+            if (!input) return;
+            const reveal = input.type === 'password';
+            input.type = reveal ? 'text' : 'password';
+            const label = reveal ? t('auth.hidePassword') : t('auth.showPassword');
+            button.setAttribute('aria-pressed', String(reveal));
+            button.setAttribute('aria-label', label);
+            button.title = label;
+            button.innerHTML = icon(reveal ? 'eye-off' : 'eye', 15);
+            input.focus();
+        });
+    });
 }
 
 export function textarea({ label, name, value = '', placeholder = '', rows = 3, hint = '', attrs = '' }) {

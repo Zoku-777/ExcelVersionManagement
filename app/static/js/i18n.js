@@ -92,9 +92,11 @@ const dict = {
         'auth.loginTitle': '登录',
         'auth.username': '用户名',
         'auth.password': '密码',
+        'auth.showPassword': '显示密码',
+        'auth.hidePassword': '隐藏密码',
+        'auth.passwordLengthInvalid': '密码长度需为 6–256 位',
         'auth.signIn': '登录',
         'auth.signOut': '退出登录',
-        'auth.defaultHint': '默认管理员账号：Admin / admin123（用户名固定，首次登录后请及时修改密码）',
         'auth.changePassword': '修改密码',
         'auth.currentPassword': '当前密码',
         'auth.newPassword': '新密码',
@@ -110,6 +112,10 @@ const dict = {
         'users.new': '新建用户',
         'users.edit': '编辑用户',
         'users.username': '用户名',
+        'users.usernameHint': '3–64 位，仅限字母、数字、下划线 _、点 . 和连字符 -',
+        'users.passwordHint': '6–256 位',
+        'users.confirmPassword': '确认密码',
+        'users.usernameInvalid': '用户名需为 3–64 位，仅限字母、数字、下划线、点和连字符',
         'users.displayName': '显示名称',
         'users.email': '邮箱',
         'users.role': '角色',
@@ -315,6 +321,7 @@ const dict = {
         'error.auth.invalid_credentials': '用户名或密码错误',
         'error.auth.not_authenticated': '登录状态已失效，请重新登录',
         'error.auth.invalid_token': '登录状态无效，请重新登录',
+        'error.auth.session_replaced': '该账号已在其他设备登录，当前设备已退出',
         'error.auth.account_disabled': '账号已被停用，请联系管理员',
         'error.auth.wrong_password': '当前密码不正确',
         'error.perm.denied': '权限不足，无法执行该操作',
@@ -435,9 +442,11 @@ const dict = {
         'auth.loginTitle': 'Sign in',
         'auth.username': 'Username',
         'auth.password': 'Password',
+        'auth.showPassword': 'Show password',
+        'auth.hidePassword': 'Hide password',
+        'auth.passwordLengthInvalid': 'Password must be 6–256 characters',
         'auth.signIn': 'Sign in',
         'auth.signOut': 'Sign out',
-        'auth.defaultHint': 'Default administrator: Admin / admin123 (the username is fixed — change the password after the first login)',
         'auth.changePassword': 'Change password',
         'auth.currentPassword': 'Current password',
         'auth.newPassword': 'New password',
@@ -453,6 +462,10 @@ const dict = {
         'users.new': 'New user',
         'users.edit': 'Edit user',
         'users.username': 'Username',
+        'users.usernameHint': '3–64 characters: letters, digits, underscore (_), dot (.) and hyphen (-) only',
+        'users.passwordHint': '6–256 characters',
+        'users.confirmPassword': 'Confirm password',
+        'users.usernameInvalid': 'Username must be 3–64 characters using only letters, digits, underscore, dot and hyphen',
         'users.displayName': 'Display name',
         'users.email': 'Email',
         'users.role': 'Role',
@@ -658,6 +671,7 @@ const dict = {
         'error.auth.invalid_credentials': 'Incorrect username or password',
         'error.auth.not_authenticated': 'Your session has expired, please sign in again',
         'error.auth.invalid_token': 'Invalid session, please sign in again',
+        'error.auth.session_replaced': 'This account signed in on another device; this session has ended',
         'error.auth.account_disabled': 'This account is disabled, contact an administrator',
         'error.auth.wrong_password': 'The current password is incorrect',
         'error.perm.denied': 'You do not have permission to perform this action',
@@ -695,6 +709,7 @@ const dict = {
 };
 
 let current = detectInitialLang();
+document.documentElement.lang = current === 'zh' ? 'zh-CN' : 'en';
 const listeners = new Set();
 
 function detectInitialLang() {

@@ -85,6 +85,8 @@ const state = {
     // `logsComment` searches only the comment attached to each version.
     logsQuery: '',
     logsComment: '',
+    logsUserId: '',
+    logsUsers: [],
     logsSearching: false,
     loading: true,
     loadedSheetId: null,
@@ -109,6 +111,8 @@ export async function render(mount, ctx, params) {
     state.versionsOffset = 0;
     state.logsQuery = '';
     state.logsComment = '';
+    state.logsUserId = '';
+    state.logsUsers = [];
     state.logsSearching = false;
     state.logsOffset = 0;
     state.mount = mount;
@@ -790,13 +794,22 @@ function versionsHtml() {
 /* ------------------------------------------------------------- logs panel */
 
 /**
- * The log tab filters on two fields.  `q` matches the modified cell content,
- * `comment` matches only the author's comment for the version, mirroring the
- * two search boxes of the global log page.
+ * The log tab filters on the modifier, the modified cell content and the
+ * comment attached to each version, mirroring the filters of the global log
+ * page.
  */
 function logsFilterBar() {
+    const userOptions = [
+        `<option value="">${esc(t('logs.allUsers'))}</option>`,
+        ...state.logsUsers.map(
+            (user) =>
+                `<option value="${user.id}" ${String(user.id) === String(state.logsUserId) ? 'selected' : ''
+                }>${esc(user.display_name ? `${user.display_name} (@${user.username})` : user.username)}</option>`
+        ),
+    ].join('');
     return `
     <div class="toolbar">
+      ${filterField(t('logs.modifier'), `<select class="input" data-logs-user>${userOptions}</select>`)}
       ${filterField(
         t('logs.content'),
         searchBox({
@@ -822,7 +835,7 @@ function logsFilterBar() {
 
 /** The reset button only shows while a filter is active. */
 function logsResetButton() {
-    const dirty = Boolean(state.logsQuery || state.logsComment);
+    const dirty = Boolean(state.logsUserId || state.logsQuery || state.logsComment);
     return dirty ? btn(t('common.reset'), { icon: 'close', sm: true, attrs: 'data-action="logs-reset"' }) : '';
 }
 
@@ -1035,6 +1048,16 @@ function bind(mount, ctx) {
             state.gridPageSize = Number(event.target.value);
             state.gridPage = 1;
             refreshGrid(mount);
+            return;
+        }
+        if (event.target.closest('[data-logs-user]')) {
+            state.logsUserId = event.target.value;
+            const wrap = mount.querySelector('.card');
+            setBusy(wrap, true, t('common.loading'));
+            refreshLogList(mount)
+                .catch((error) => toastError(error))
+                .finally(() => setBusy(wrap, false));
+            return;
         }
     };
     mount.addEventListener('change', mount.__changeHandler);
@@ -1324,6 +1347,7 @@ async function handleAction(node, mount, ctx, event) {
             return;
         }
         case 'logs-reset': {
+            state.logsUserId = '';
             state.logsQuery = '';
             state.logsComment = '';
             const wrap = mount.querySelector('.card');
@@ -1488,10 +1512,20 @@ async function loadLogs(offset) {
         offset,
         q: state.logsQuery,
         comment: state.logsComment,
+        user_id: state.logsUserId,
     });
     state.logs = payload.items;
     state.logsTotal = payload.total;
     state.logsOffset = offset;
+    state.logsUsers = payload.user_options || [];
+    if (
+        state.logsUserId &&
+        !state.logsUsers.some((user) => String(user.id) === String(state.logsUserId))
+    ) {
+        // The selected account may have been removed; fall back to everyone.
+        state.logsUserId = '';
+        return loadLogs(0);
+    }
 }
 
 /** Re-run the log query and swap only the list, keeping the toolbar in place. */
@@ -1503,6 +1537,9 @@ async function refreshLogList(mount) {
     if (reset) reset.innerHTML = logsResetButton();
     const total = mount.querySelector('[data-logs-total]');
     if (total) total.textContent = t('common.total', { n: state.logsTotal });
+    // ``loadLogs()`` falls back to everyone when the chosen account vanished.
+    const userSelect = mount.querySelector('[data-logs-user]');
+    if (userSelect) userSelect.value = state.logsUserId;
 }
 
 async function loadVersions(offset = 0) {

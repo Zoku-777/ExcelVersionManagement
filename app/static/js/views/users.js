@@ -12,6 +12,7 @@ import {
     filterField,
     modal,
     pagination,
+    passwordField,
     roleLabel,
     searchBox,
     select,
@@ -336,8 +337,30 @@ function userForm(mount, ctx, user) {
       <form data-user-form class="form-stack">
         ${isNew
                 ? `<div class="form-grid">
-                 ${field({ label: t('users.username'), name: 'username', required: true, attrs: 'autocomplete="off"' })}
-                 ${field({ label: t('auth.password'), name: 'password', type: 'password', required: true, attrs: 'autocomplete="new-password"' })}
+                 ${field({
+                     label: t('users.username'),
+                     name: 'username',
+                     required: true,
+                     hint: t('users.usernameHint'),
+                     attrs: 'autocomplete="off" minlength="3" maxlength="64" pattern="[A-Za-z0-9_.-]+"',
+                 })}
+                 ${passwordField({
+                     label: t('auth.password'),
+                     name: 'password',
+                     required: true,
+                     autocomplete: 'new-password',
+                     minlength: 6,
+                     maxlength: 256,
+                     hint: t('users.passwordHint'),
+                 })}
+                 ${passwordField({
+                     label: t('users.confirmPassword'),
+                     name: 'confirm_password',
+                     required: true,
+                     autocomplete: 'new-password',
+                     minlength: 6,
+                     maxlength: 256,
+                 })}
                </div>`
                 : ''
             }
@@ -378,6 +401,27 @@ function userForm(mount, ctx, user) {
                 onClick: async (overlay) => {
                     const form = overlay.querySelector('[data-user-form]');
                     const errorNode = overlay.querySelector('[data-error]');
+                    errorNode.hidden = true;
+                    const username = isNew ? form.username.value.trim() : '';
+                    const password = isNew ? form.password.value : '';
+                    const confirmation = isNew ? form.confirm_password.value : '';
+                    if (isNew) {
+                        if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username)) {
+                            errorNode.textContent = t('users.usernameInvalid');
+                            errorNode.hidden = false;
+                            return false;
+                        }
+                        if (password.length < 6 || password.length > 256) {
+                            errorNode.textContent = t('auth.passwordLengthInvalid');
+                            errorNode.hidden = false;
+                            return false;
+                        }
+                        if (password !== confirmation) {
+                            errorNode.textContent = t('auth.passwordMismatch');
+                            errorNode.hidden = false;
+                            return false;
+                        }
+                    }
                     const payload = {
                         display_name: form.display_name.value.trim(),
                         email: form.email.value.trim() || null,
@@ -387,8 +431,8 @@ function userForm(mount, ctx, user) {
                         if (isNew) {
                             await api.createUser({
                                 ...payload,
-                                username: form.username.value.trim(),
-                                password: form.password.value,
+                                username,
+                                password,
                                 // New accounts are enabled right away; the state
                                 // is toggled from the list instead.
                                 is_active: true,
@@ -416,7 +460,8 @@ function resetPassword(mount, ctx, user) {
         title: t('users.resetPasswordFor', { name: user.display_name || user.username }),
         body: `
       <form data-password-form class="form-stack">
-        ${field({ label: t('auth.newPassword'), name: 'password', type: 'password', required: true, attrs: 'autocomplete="new-password"' })}
+        ${passwordField({ label: t('auth.newPassword'), name: 'password', required: true, autocomplete: 'new-password', minlength: 6, maxlength: 256 })}
+        ${passwordField({ label: t('users.confirmPassword'), name: 'confirm_password', required: true, autocomplete: 'new-password', minlength: 6, maxlength: 256 })}
         <p class="field__hint" data-error hidden></p>
       </form>
     `,
@@ -430,8 +475,20 @@ function resetPassword(mount, ctx, user) {
                 onClick: async (overlay) => {
                     const form = overlay.querySelector('[data-password-form]');
                     const errorNode = overlay.querySelector('[data-error]');
+                    errorNode.hidden = true;
+                    const password = form.password.value;
+                    if (password.length < 6 || password.length > 256) {
+                        errorNode.textContent = t('auth.passwordLengthInvalid');
+                        errorNode.hidden = false;
+                        return false;
+                    }
+                    if (password !== form.confirm_password.value) {
+                        errorNode.textContent = t('auth.passwordMismatch');
+                        errorNode.hidden = false;
+                        return false;
+                    }
                     try {
-                        await api.resetUserPassword(user.id, form.password.value);
+                        await api.resetUserPassword(user.id, password);
                         toast(t('auth.passwordChanged'), 'success');
                         await load(mount, ctx);
                     } catch (error) {

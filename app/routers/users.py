@@ -32,6 +32,13 @@ def _assert_role_exists(db: Session, role_id: int | None) -> models.Role | None:
     return role
 
 
+def _revoke_session(db: Session, user_id: int) -> None:
+    """Forget the user's active login session, if any."""
+    session = db.get(models.UserSession, user_id)
+    if session is not None:
+        db.delete(session)
+
+
 def _role_for_new_user(db: Session, role_id: int | None) -> models.Role | None:
     """Resolve the role of a new user, falling back to the default role.
 
@@ -173,6 +180,9 @@ def update_user(
         if user.id == current.id and not payload.is_active:
             raise api_error(400, "user.cannot_disable_self")
         user.is_active = payload.is_active
+        if not user.is_active:
+            # Reactivating the account must not silently revive an old token.
+            _revoke_session(db, user.id)
 
     db.commit()
     db.refresh(user)
@@ -188,6 +198,7 @@ def reset_password(
 ) -> dict:
     user = _get_user_or_404(db, user_id)
     user.password_hash = hash_password(payload.new_password)
+    _revoke_session(db, user.id)
     db.commit()
     return {"ok": True}
 
@@ -208,6 +219,7 @@ def delete_user(
     if owned:
         raise api_error(409, "user.has_projects", count=owned)
 
+    _revoke_session(db, user.id)
     db.delete(user)
     db.commit()
     return {"ok": True}

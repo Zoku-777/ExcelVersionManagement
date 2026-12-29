@@ -1207,6 +1207,44 @@ def test_activity_user_filter_and_user_options(client, auth):
     assert admin_project_activity["items"][0]["action"] == "web_edit"
 
 
+def test_project_logs_user_filter_and_user_options(client, auth):
+    from tests.conftest import create_user, login, role_id_by_name
+
+    editor_role = role_id_by_name(client, auth, "editor")
+    modifier = create_user(client, auth, username="logmod01", role_id=editor_role)
+    modifier_headers = {
+        "Authorization": "Bearer "
+        + login(client, username="logmod01", password="secret123").json()[
+            "access_token"
+        ]
+    }
+
+    project = create_project(client, modifier_headers, name="Filtered logs")
+    _import(client, auth, project["id"])
+    sheet_id = _first_sheet_id(client, auth, project["id"])
+    rows = _sheet_rows(client, auth, project["id"], sheet_id)
+    rows[1][1] = "Admin edit"
+    _save_rows(client, auth, project["id"], sheet_id, rows)
+
+    url = f"/api/projects/{project['id']}/logs"
+    body = client.get(url, headers=auth).json()
+    assert [user["username"] for user in body["user_options"]] == [
+        "admin",
+        "logmod01",
+    ]
+
+    modifier_logs = client.get(
+        f"{url}?user_id={modifier['id']}", headers=auth
+    ).json()
+    assert modifier_logs["total"] == 1
+    assert {item["user_id"] for item in modifier_logs["items"]} == {modifier["id"]}
+
+    me = client.get("/api/auth/me", headers=auth).json()
+    admin_logs = client.get(f"{url}?user_id={me['id']}", headers=auth).json()
+    assert admin_logs["total"] == 2
+    assert {item["user_id"] for item in admin_logs["items"]} == {me["id"]}
+
+
 def test_activity_date_range_filter(client, auth):
     from datetime import datetime, timedelta, timezone
 

@@ -6,9 +6,9 @@ import {
     badge,
     emptyState,
     esc,
-    field,
     icon,
     modal,
+    passwordField,
     roleLabel,
     spinner,
     toast,
@@ -115,9 +115,9 @@ function changePassword(ctx) {
         title: t('auth.changePassword'),
         body: `
       <form data-password-form class="form-stack">
-        ${field({ label: t('auth.currentPassword'), name: 'current', type: 'password', required: true, attrs: 'autocomplete="current-password"' })}
-        ${field({ label: t('auth.newPassword'), name: 'next', type: 'password', required: true, attrs: 'autocomplete="new-password"' })}
-        ${field({ label: t('auth.confirmPassword'), name: 'confirm', type: 'password', required: true, attrs: 'autocomplete="new-password"' })}
+        ${passwordField({ label: t('auth.currentPassword'), name: 'current', required: true, autocomplete: 'current-password', maxlength: 256 })}
+        ${passwordField({ label: t('auth.newPassword'), name: 'next', required: true, autocomplete: 'new-password', minlength: 6, maxlength: 256 })}
+        ${passwordField({ label: t('auth.confirmPassword'), name: 'confirm', required: true, autocomplete: 'new-password', minlength: 6, maxlength: 256 })}
         <p class="field__hint" data-error hidden></p>
       </form>
     `,
@@ -131,13 +131,20 @@ function changePassword(ctx) {
                 onClick: async (overlay) => {
                     const form = overlay.querySelector('[data-password-form]');
                     const errorNode = overlay.querySelector('[data-error]');
-                    if (form.next.value !== form.confirm.value) {
+                    errorNode.hidden = true;
+                    const next = form.next.value;
+                    if (next.length < 6 || next.length > 256) {
+                        errorNode.textContent = t('auth.passwordLengthInvalid');
+                        errorNode.hidden = false;
+                        return false;
+                    }
+                    if (next !== form.confirm.value) {
                         errorNode.textContent = t('auth.passwordMismatch');
                         errorNode.hidden = false;
                         return false;
                     }
                     try {
-                        const result = await api.changePassword(form.current.value, form.next.value);
+                        const result = await api.changePassword(form.current.value, next);
                         setToken(result.access_token);
                         toast(t('auth.passwordChanged'), 'success');
                         void ctx;

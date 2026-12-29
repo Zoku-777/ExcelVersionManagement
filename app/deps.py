@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable
 
 from fastapi import Depends, HTTPException, status
@@ -50,6 +51,16 @@ def get_current_user(
         raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.not_authenticated")
     if not verify_password_fingerprint(user.password_hash, payload.get("pwd")):
         raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.invalid_token")
+    session_id = payload.get("sid")
+    session = db.get(models.UserSession, user.id)
+    if not isinstance(session_id, str) or not session_id:
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.invalid_token")
+    if session is None:
+        # No active session: the account logged out or an administrator reset
+        # its password.  A token copied from an older login is no longer valid.
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.invalid_token")
+    if not hmac.compare_digest(session.session_id, session_id):
+        raise api_error(status.HTTP_401_UNAUTHORIZED, "auth.session_replaced")
     if not user.is_active:
         raise api_error(status.HTTP_403_FORBIDDEN, "auth.account_disabled")
     return user

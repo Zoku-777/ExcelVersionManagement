@@ -1,7 +1,15 @@
 /** Full-screen sign-in view. */
 import { api, setToken } from '../api.js';
 import { t } from '../i18n.js';
-import { btn, esc, icon, toastError } from '../ui.js';
+import {
+    bindPasswordToggles,
+    btn,
+    esc,
+    field,
+    icon,
+    passwordField,
+    toastError,
+} from '../ui.js';
 
 export function render(root, ctx) {
     root.innerHTML = `
@@ -12,26 +20,31 @@ export function render(root, ctx) {
         <p class="login-card__sub">${esc(t('app.tagline'))}</p>
 
         <div class="form-stack">
-          <label class="field">
-            <span class="field__label">${esc(t('auth.username'))}</span>
-            <input class="input" name="username" autocomplete="username" autofocus required />
-          </label>
-          <label class="field">
-            <span class="field__label">${esc(t('auth.password'))}</span>
-            <input class="input" name="password" type="password" autocomplete="current-password" required />
-          </label>
+          ${field({
+              label: t('auth.username'),
+              name: 'username',
+              required: true,
+              attrs: 'autocomplete="username" autofocus maxlength="64"',
+          })}
+          ${passwordField({
+              label: t('auth.password'),
+              name: 'password',
+              required: true,
+              autocomplete: 'current-password',
+              maxlength: 256,
+          })}
           <p class="field__hint" data-error hidden></p>
           ${btn(t('auth.signIn'), { icon: 'login', kind: 'primary', block: true, attrs: 'type="submit"' })}
         </div>
 
         <div class="login-card__foot">
-          <span class="field__hint">${esc(t('auth.defaultHint'))}</span>
           ${btn(t('lang.switch'), { icon: 'globe', sm: true, attrs: 'type="button" data-lang' })}
         </div>
       </form>
     </div>
-  `;
+    `;
 
+    bindPasswordToggles(root);
     const form = root.querySelector('[data-login-form]');
     const errorNode = root.querySelector('[data-error]');
     const submit = form.querySelector('button[type=submit]');

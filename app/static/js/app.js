@@ -242,6 +242,11 @@ function renderLogin() {
 }
 
 async function logout() {
+    try {
+        await api.logout();
+    } catch {
+        /* the session may already have been replaced or expired */
+    }
     setToken(null);
     ctx.user = null;
     location.hash = '';
@@ -278,9 +283,16 @@ async function bootstrap() {
         }
     });
 
-    setUnauthorizedHandler(() => {
+    setUnauthorizedHandler((error) => {
+        // A failed sign-in is handled by the form itself; do not tear the form
+        // down just because the API answered 401.
+        if (error && error.code === 'auth.invalid_credentials') return;
+        setToken(null);
         ctx.user = null;
         renderLogin();
+        if (error && error.code === 'auth.session_replaced') {
+            toastError(error);
+        }
     });
 
     window.addEventListener('hashchange', navigate);
